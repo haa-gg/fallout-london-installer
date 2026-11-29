@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/Fallout4_london_icon.png" alt="Fallout: London Top-Hat Pip-Boy" width="220">
+</p>
+
 # Fallout: London Standalone Installer (for Steam Fallout 4)
 
 A self-contained Windows PowerShell installer that lets Steam *Fallout 4* owners (including heavily modded or Creation Club Next-Gen installs) set up **Fallout: London** in a clean, isolated second directory — **without deleting your existing Steam/CC setup**.
