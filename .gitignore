@@ -1,0 +1,10 @@
+# Runtime-downloaded third-party tools and credentials (auto-fetched on run)
+tools/
+.DepotDownloader/
+dist/
+*.zip
+
+# Windows / editor noise
+Thumbs.db
+desktop.ini
+*.log

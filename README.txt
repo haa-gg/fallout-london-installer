@@ -1,0 +1,30 @@
+Fallout: London Standalone Installer (for Steam Fallout 4 + Creation Club)
+===========================================================================
+
+What this does:
+1. Finds your existing Steam Fallout 4 install (verifies Base + all 6 DLCs).
+2. Copies ONLY the clean vanilla Base + 6 DLC files (~30 GB) to a brand-new folder.
+   - Completely leaves behind Creation Club (cc*) content, Hi-Res pack, and old mods.
+   - Your original Steam Fallout 4 + Creation Club install is NEVER modified.
+3. Uses DepotDownloader to differential-downgrade ONLY changed files in that copy
+   back to Fallout 4 1.10.163.0 (saves downloading ~20+ GB of matching .ba2s).
+4. Downloads and merges Fallout: London (~39 GB, free on GOG) via gogdl (or uses
+   an already-downloaded GOG folder or offline setup_fallout_london_*.exe).
+5. Applies FixCanResumeStack.dll (fixes 60s save freeze), tuned INI/F4SE settings,
+   and LaunchFalloutLondon.exe (custom top-hat + monocle Vault Boy icon).
+6. Registers "Fallout: London" as a second Non-Steam game in Steam with custom
+   library artwork. On launch/exit, LaunchFalloutLondon.exe cleanly swaps:
+     - Documents\My Games\Fallout4_SteamCC <-> Fallout4_London
+     - %LOCALAPPDATA%\Fallout4_SteamCC    <-> Fallout4_London
+
+How to run:
+- Double-click Install_Fallout_London.bat
+  (or run: powershell -NoProfile -ExecutionPolicy Bypass -File Install_Fallout_London.ps1)
+
+Requirements:
+- Steam copy of Fallout 4 + all 6 official DLCs (Automatron, Wasteland Workshop,
+  Far Harbor, Contraptions Workshop, Vault-Tec Workshop, Nuka-World).
+- ~75 GB free space on the target drive (~69-70 GB final install size).
+- Free GOG account with Fallout: London claimed at:
+  https://www.gog.com/en/game/fallout_london (unless supplying an offline copy).
+

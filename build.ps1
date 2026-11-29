@@ -1,0 +1,46 @@
+<#
+.SYNOPSIS
+    Recompiles LaunchFalloutLondon.exe and builds the slim GitHub Release zip archive.
+#>
+[CmdletBinding()]
+param(
+    [string]$Version = "v1.0.0"
+)
+
+$ErrorActionPreference = "Stop"
+$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+$csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if (-not (Test-Path $csc)) {
+    throw "csc.exe (.NET Framework 4.x) not found at $csc"
+}
+
+$ico = Join-Path $Root "assets\Fallout4_london_icon.ico"
+$src = Join-Path $Root "payload\LaunchFalloutLondon.cs"
+$exe = Join-Path $Root "payload\LaunchFalloutLondon.exe"
+
+Write-Host "Compiling LaunchFalloutLondon.exe..." -ForegroundColor Cyan
+& $csc /nologo /target:winexe /optimize+ /win32icon:"$ico" /reference:System.Windows.Forms.dll /out:"$exe" "$src"
+if ($LASTEXITCODE -ne 0) { throw "csc.exe failed with exit code $LASTEXITCODE" }
+
+$distDir = Join-Path $Root "dist"
+$stageDir = Join-Path $distDir "FOLON_Installer"
+$zipPath = Join-Path $distDir ("FOLON_Installer-{0}.zip" -f $Version)
+
+if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
+if (Test-Path $zipPath)  { Remove-Item $zipPath -Force }
+New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+
+foreach ($f in @("Install_Fallout_London.bat", "Install_Fallout_London.ps1", "README.txt", "README.md")) {
+    $p = Join-Path $Root $f
+    if (Test-Path $p) { Copy-Item $p $stageDir -Force }
+}
+Copy-Item (Join-Path $Root "assets")  (Join-Path $stageDir "assets")  -Recurse -Force
+Copy-Item (Join-Path $Root "payload") (Join-Path $stageDir "payload") -Recurse -Force
+
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+Remove-Item $stageDir -Recurse -Force
+
+$zipInfo = Get-Item $zipPath
+Write-Host ("Built release archive: {0} ({1:N2} MB)" -f $zipInfo.FullName, ($zipInfo.Length / 1MB)) -ForegroundColor Green

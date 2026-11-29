@@ -1,0 +1,886 @@
+﻿<#
+.SYNOPSIS
+    Standalone CLI installer for Fallout: London alongside an existing Steam/CC Fallout 4 install.
+#>
+[CmdletBinding()]
+param(
+    [string]$TargetDir,
+    [string]$SteamGameDir,
+    [string]$FolonSourceDir,
+    [switch]$SkipDepotDownloader,
+    [switch]$SkipGogDownload,
+    [switch]$SkipSteamShortcut,
+    [switch]$DryRun,
+    [string]$TestSteamUserDataDir
+)
+
+$ErrorActionPreference = "Stop"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+$AssetsDir  = Join-Path $ScriptRoot "assets"
+$PayloadDir = Join-Path $ScriptRoot "payload"
+$ToolsDir   = Join-Path $ScriptRoot "tools"
+
+# Official Steam App 377160 pre-Next-Gen (1.10.163.0) Depot -> Manifest table (English Base + 6 DLCs)
+$DowngradeManifests = @(
+    @{ App = 377160; Depot = 377161; Manifest = "7497069378349273908"; Name = "Base Content A" },
+    @{ App = 377160; Depot = 377162; Manifest = "5847529232406005096"; Name = "Base Content B" },
+    @{ App = 377160; Depot = 377163; Manifest = "5819088023757897745"; Name = "Base English Voices/Strings" },
+    @{ App = 377160; Depot = 377164; Manifest = "2178106366609958945"; Name = "Base Executable (1.10.163.0)" },
+    @{ App = 377160; Depot = 435870; Manifest = "1691678129192680960"; Name = "Automatron Content" },
+    @{ App = 377160; Depot = 435871; Manifest = "5106118861901111234"; Name = "Automatron English" },
+    @{ App = 377160; Depot = 435880; Manifest = "1255562923187931216"; Name = "Wasteland Workshop" },
+    @{ App = 377160; Depot = 435881; Manifest = "1207717296920736193"; Name = "Far Harbor Content" },
+    @{ App = 377160; Depot = 435882; Manifest = "8482181819175811242"; Name = "Far Harbor English" },
+    @{ App = 377160; Depot = 480630; Manifest = "5527412439359349504"; Name = "Contraptions Workshop" },
+    @{ App = 377160; Depot = 480631; Manifest = "6588493486198824788"; Name = "Vault-Tec Workshop Content" },
+    @{ App = 377160; Depot = 393885; Manifest = "5000262035721758737"; Name = "Vault-Tec Workshop English" },
+    @{ App = 377160; Depot = 490650; Manifest = "4873048792354485093"; Name = "Nuka-World Content" },
+    @{ App = 377160; Depot = 393895; Manifest = "7677765994120765493"; Name = "Nuka-World English" }
+)
+
+$RequiredEsms = @(
+    "Fallout4.esm",
+    "DLCRobot.esm",
+    "DLCworkshop01.esm",
+    "DLCworkshop02.esm",
+    "DLCworkshop03.esm",
+    "DLCCoast.esm",
+    "DLCNukaWorld.esm"
+)
+
+$EstimatedFolonBytes = 39.1GB
+
+function Write-Section($Title) {
+    Write-Host ""
+    Write-Host ("=== {0} ===" -f $Title) -ForegroundColor Cyan
+}
+
+function Format-GB($Bytes) {
+    return "{0:N2} GB" -f ($Bytes / 1GB)
+}
+
+function Get-SteamInstallPath {
+    $candidates = @()
+    foreach ($regPath in @(
+        "HKCU:\Software\Valve\Steam",
+        "HKLM:\SOFTWARE\WOW6432Node\Valve\Steam",
+        "HKLM:\SOFTWARE\Valve\Steam"
+    )) {
+        if (Test-Path $regPath) {
+            $props = Get-ItemProperty $regPath -ErrorAction SilentlyContinue
+            if ($props.SteamPath)   { $candidates += ($props.SteamPath -replace '/', '\') }
+            if ($props.InstallPath) { $candidates += ($props.InstallPath -replace '/', '\') }
+        }
+    }
+    $candidates += @(
+        "C:\Program Files (x86)\Steam",
+        "C:\Program Files\Steam"
+    )
+    foreach ($dir in ($candidates | Select-Object -Unique)) {
+        if ($dir -and (Test-Path (Join-Path $dir "steam.exe"))) {
+            return $dir.TrimEnd('\')
+        }
+    }
+    return $null
+}
+
+function Find-SteamFallout4([string]$SteamRoot) {
+    $libs = New-Object System.Collections.Generic.List[string]
+    if ($SteamRoot) {
+        $libs.Add($SteamRoot)
+        $libVdf = Join-Path $SteamRoot "steamapps\libraryfolders.vdf"
+        if (Test-Path $libVdf) {
+            $raw = Get-Content -Raw -Path $libVdf -Encoding UTF8
+            $matches = [regex]::Matches($raw, '"path"\s+"([^"]+)"')
+            foreach ($m in $matches) {
+                $p = ($m.Groups[1].Value -replace '\\\\', '\').TrimEnd('\')
+                if ($p -and -not $libs.Contains($p)) {
+                    $libs.Add($p)
+                }
+            }
+        }
+    }
+
+    foreach ($lib in $libs) {
+        $acf = Join-Path $lib "steamapps\appmanifest_377160.acf"
+        if (Test-Path $acf) {
+            $acfRaw = Get-Content -Raw -Path $acf -Encoding UTF8
+            $m = [regex]::Match($acfRaw, '"installdir"\s+"([^"]+)"')
+            if ($m.Success) {
+                $dir = Join-Path $lib ("steamapps\common\" + $m.Groups[1].Value)
+                if (Test-Path (Join-Path $dir "Fallout4.exe")) {
+                    return $dir
+                }
+            }
+        }
+        $direct = Join-Path $lib "steamapps\common\Fallout 4"
+        if (Test-Path (Join-Path $direct "Fallout4.exe")) {
+            return $direct
+        }
+    }
+    return $null
+}
+
+function Get-WhitelistFiles([string]$SourceRoot) {
+    $files = New-Object System.Collections.Generic.List[object]
+
+    $rootWhitelist = @(
+        "Fallout4.exe", "Fallout4Launcher.exe", "Fallout4_Default.ini",
+        "GFSDK_GodraysLib.x64.dll", "GFSDK_SSAO_D3D11.win64.dll",
+        "Low.ini", "Medium.ini", "High.ini", "Ultra.ini",
+        "bink2w64.dll", "cudart64_75.dll", "flexExtRelease_x64.dll",
+        "flexRelease_x64.dll", "msvcp110.dll", "msvcr110.dll",
+        "nvToolsExt64_1.dll", "steam_api64.dll",
+        "CustomControlMap.txt", "EULA.txt", "nvdebris.txt"
+    )
+    foreach ($name in $rootWhitelist) {
+        $full = Join-Path $SourceRoot $name
+        if (Test-Path -LiteralPath $full -PathType Leaf) {
+            $fi = Get-Item -LiteralPath $full
+            $files.Add([PSCustomObject]@{ Source = $fi.FullName; Rel = $name; Length = $fi.Length })
+        }
+    }
+
+    $dataDir = Join-Path $SourceRoot "Data"
+    if (-not (Test-Path $dataDir)) {
+        throw "Data directory not found in: $SourceRoot"
+    }
+
+    $baseDataPattern = '^(Fallout4\.(esm|cdx)|Fallout4 - Geometry\.csg|Fallout4 - (Animations|Interface|Materials|Meshes|MeshesExtra|Misc|Nvflex|Shaders|Sounds|Startup|Textures[1-9]|Voices.*)\.ba2)$'
+    $dlcDataPattern  = '^(DLCRobot|DLCworkshop01|DLCworkshop02|DLCworkshop03|DLCCoast|DLCNukaWorld)\.(esm|cdx)$|^(DLCRobot|DLCworkshop01|DLCworkshop02|DLCworkshop03|DLCCoast|DLCNukaWorld) - .+\.ba2$'
+
+    foreach ($fi in (Get-ChildItem -LiteralPath $dataDir -File)) {
+        if ($fi.Name -imatch '^cc' -or $fi.Name -ieq 'Fallout4.ccc' -or $fi.Name -imatch '^DLCUltraHighResolution' -or $fi.Name -ieq 'Fallout4 - TexturesPatch.ba2') {
+            continue
+        }
+        if ($fi.Name -imatch $baseDataPattern -or $fi.Name -imatch $dlcDataPattern) {
+            $files.Add([PSCustomObject]@{ Source = $fi.FullName; Rel = ("Data\" + $fi.Name); Length = $fi.Length })
+        }
+    }
+
+    $videoDir = Join-Path $dataDir "Video"
+    if (Test-Path $videoDir) {
+        foreach ($fi in (Get-ChildItem -LiteralPath $videoDir -File -Filter "*.bk2")) {
+            if ($fi.Name -imatch '^Ending_') { continue }
+            $files.Add([PSCustomObject]@{ Source = $fi.FullName; Rel = ("Data\Video\" + $fi.Name); Length = $fi.Length })
+        }
+    }
+
+    $stringsDir = Join-Path $dataDir "Strings"
+    if (Test-Path $stringsDir) {
+        foreach ($fi in (Get-ChildItem -LiteralPath $stringsDir -File)) {
+            if ($fi.Name -imatch '^cc') { continue }
+            if ($fi.Name -imatch '^(Fallout4|DLCRobot|DLCworkshop01|DLCworkshop02|DLCworkshop03|DLCCoast|DLCNukaWorld)_') {
+                $files.Add([PSCustomObject]@{ Source = $fi.FullName; Rel = ("Data\Strings\" + $fi.Name); Length = $fi.Length })
+            }
+        }
+    }
+
+    return $files
+}
+
+function Copy-WhitelistFiles($Whitelist, [string]$DestRoot) {
+    $totalBytes = ($Whitelist | Measure-Object -Property Length -Sum).Sum
+    if (-not $totalBytes) { $totalBytes = 1 }
+    $copiedBytes = [long]0
+    $skippedCount = 0
+    $copiedCount = 0
+
+    New-Item -ItemType Directory -Force -Path $DestRoot | Out-Null
+    foreach ($entry in $Whitelist) {
+        $dstPath = Join-Path $DestRoot $entry.Rel
+        $dstParent = Split-Path -Parent $dstPath
+        if (-not (Test-Path -LiteralPath $dstParent)) {
+            New-Item -ItemType Directory -Force -Path $dstParent | Out-Null
+        }
+
+        $srcInfo = Get-Item -LiteralPath $entry.Source
+        $needCopy = $true
+        if (Test-Path -LiteralPath $dstPath -PathType Leaf) {
+            $dstInfo = Get-Item -LiteralPath $dstPath
+            if ($dstInfo.Length -eq $srcInfo.Length -and [Math]::Abs(($dstInfo.LastWriteTimeUtc - $srcInfo.LastWriteTimeUtc).TotalSeconds) -lt 2) {
+                $needCopy = $false
+            }
+        }
+
+        if ($needCopy) {
+            [System.IO.File]::Copy($entry.Source, $dstPath, $true)
+            [System.IO.File]::SetLastWriteTimeUtc($dstPath, $srcInfo.LastWriteTimeUtc)
+            $copiedCount++
+        } else {
+            $skippedCount++
+        }
+
+        $copiedBytes += $entry.Length
+        $pct = [int][Math]::Min(100, ($copiedBytes * 100.0) / $totalBytes)
+        Write-Progress -Activity "Copying clean Fallout 4 base + DLC files" -Status ("{0} / {1} ({2})" -f (Format-GB $copiedBytes), (Format-GB $totalBytes), $entry.Rel) -PercentComplete $pct
+    }
+    Write-Progress -Activity "Copying clean Fallout 4 base + DLC files" -Completed
+    Write-Host ("Copied {0} files, reused {1} matching files ({2})." -f $copiedCount, $skippedCount, (Format-GB $totalBytes)) -ForegroundColor Green
+}
+
+function Ensure-DepotDownloader {
+    New-Item -ItemType Directory -Force -Path $ToolsDir | Out-Null
+    $exe = Join-Path $ToolsDir "DepotDownloader.exe"
+    if (Test-Path $exe) { return $exe }
+
+    Write-Host "Downloading DepotDownloader from GitHub..." -ForegroundColor Yellow
+    $zip = Join-Path $ToolsDir "DepotDownloader.zip"
+    $directUrl = "https://github.com/SteamRE/DepotDownloader/releases/latest/download/DepotDownloader-windows-x64.zip"
+    try {
+        Invoke-WebRequest -Uri $directUrl -OutFile $zip -UseBasicParsing
+    } catch {
+        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/SteamRE/DepotDownloader/releases/latest" -Headers @{ "User-Agent" = "FOLON-Installer" }
+        $asset = $rel.assets | Where-Object { $_.name -eq "DepotDownloader-windows-x64.zip" } | Select-Object -First 1
+        if (-not $asset) { throw "Could not find DepotDownloader-windows-x64.zip in latest GitHub release." }
+        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing
+    }
+    Expand-Archive -Path $zip -DestinationPath $ToolsDir -Force
+    Remove-Item $zip -Force
+    if (-not (Test-Path $exe)) { throw "DepotDownloader.exe missing after extraction." }
+    return $exe
+}
+
+function Ensure-Gogdl {
+    New-Item -ItemType Directory -Force -Path $ToolsDir | Out-Null
+    $exe = Join-Path $ToolsDir "gogdl.exe"
+    if (Test-Path $exe) { return $exe }
+
+    Write-Host "Downloading heroic-gogdl from GitHub..." -ForegroundColor Yellow
+    $directUrl = "https://github.com/Heroic-Games-Launcher/heroic-gogdl/releases/latest/download/gogdl_windows_x86_64.exe"
+    try {
+        Invoke-WebRequest -Uri $directUrl -OutFile $exe -UseBasicParsing
+    } catch {
+        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/Heroic-Games-Launcher/heroic-gogdl/releases/latest" -Headers @{ "User-Agent" = "FOLON-Installer" }
+        $asset = $rel.assets | Where-Object { $_.name -eq "gogdl_windows_x86_64.exe" } | Select-Object -First 1
+        if (-not $asset) { throw "Could not find gogdl_windows_x86_64.exe in latest GitHub release." }
+        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $exe -UseBasicParsing
+    }
+    if (-not (Test-Path $exe)) { throw "gogdl.exe missing after download." }
+    return $exe
+}
+
+function Invoke-DepotDowngrade([string]$DestRoot) {
+    $dd = Ensure-DepotDownloader
+    Write-Host ""
+    Write-Host "Steam authentication is needed to fetch the 1.10.163.0 downgrade files for your account." -ForegroundColor Yellow
+    Write-Host "DepotDownloader checks SHA-1 hashes of your copied files and only downloads changed files (~3-8 GB)." -ForegroundColor Gray
+    Write-Host "  [1] Steam username + password / Steam Guard 2FA (prompts once, remembers token for all depots)"
+    Write-Host "  [2] QR Code login via Steam Mobile App"
+    $authChoice = Read-Host "Choose Steam login method [1/2] (default 1)"
+    $useQr = ($authChoice -eq "2")
+    $steamUser = ""
+    if (-not $useQr) {
+        $steamUser = (Read-Host "Enter your Steam account username").Trim()
+        if (-not $steamUser) { throw "Steam username cannot be blank." }
+    }
+
+    for ($i = 0; $i -lt $DowngradeManifests.Count; $i++) {
+        $m = $DowngradeManifests[$i]
+        Write-Host ("[{0}/{1}] Verifying/downgrading Depot {2} ({3})..." -f ($i + 1), $DowngradeManifests.Count, $m.Depot, $m.Name) -ForegroundColor Cyan
+
+        $ddArgs = @("-app", $m.App, "-depot", $m.Depot, "-manifest", $m.Manifest, "-dir", $DestRoot, "-validate", "-remember-password")
+        if ($useQr) {
+            if ($i -eq 0 -or -not $steamUser) {
+                $ddArgs += "-qr"
+            } else {
+                $ddArgs += @("-username", $steamUser)
+            }
+        } else {
+            $ddArgs += @("-username", $steamUser)
+        }
+
+        & $dd @ddArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "DepotDownloader failed on depot $($m.Depot) ($($m.Name)) with exit code $LASTEXITCODE."
+        }
+
+        if ($useQr -and -not $steamUser) {
+            $entered = (Read-Host "Optional: enter your Steam username so remaining depots reuse your saved token without rescanning QR (or press Enter to re-use QR)").Trim()
+            if ($entered) { $steamUser = $entered }
+        }
+    }
+
+    $cccPath = Join-Path $DestRoot "Fallout4.ccc"
+    if (Test-Path $cccPath) { Remove-Item -Force $cccPath }
+
+    $ver = (Get-Item (Join-Path $DestRoot "Fallout4.exe")).VersionInfo.FileVersion
+    Write-Host ("Downgraded Fallout4.exe version: {0}" -f $ver) -ForegroundColor Green
+}
+
+function Resolve-FolonPayloadRoot([string]$Path) {
+    if (Test-Path (Join-Path $Path "Data\LondonWorldSpace.esm")) {
+        return $Path
+    }
+    $nested = Join-Path $Path "Fallout London"
+    if (Test-Path (Join-Path $nested "Data\LondonWorldSpace.esm")) {
+        return $nested
+    }
+    return $null
+}
+
+function Merge-FolonFolder([string]$FolonRoot, [string]$DestRoot, [bool]$MoveFiles) {
+    $sameVolume = ([System.IO.Path]::GetPathRoot($FolonRoot) -ieq [System.IO.Path]::GetPathRoot($DestRoot))
+    $canMove = ($MoveFiles -and $sameVolume)
+
+    $rootFiles = @(
+        "CustomControlMap.txt",
+        "f4se_1_10_163.dll",
+        "f4se_loader.exe",
+        "f4se_readme.txt",
+        "f4se_steam_loader.dll",
+        "f4se_whatsnew.txt",
+        "WinHTTP.dll",
+        "xSE PluginPreloader.xml"
+    )
+    foreach ($name in $rootFiles) {
+        $src = Join-Path $FolonRoot $name
+        if (Test-Path -LiteralPath $src -PathType Leaf) {
+            $dst = Join-Path $DestRoot $name
+            if ($canMove) {
+                Move-Item -LiteralPath $src -Destination $dst -Force
+            } else {
+                [System.IO.File]::Copy($src, $dst, $true)
+            }
+        }
+    }
+
+    foreach ($sub in @("Data", "Fallout4")) {
+        $srcSub = Join-Path $FolonRoot $sub
+        if (-not (Test-Path -LiteralPath $srcSub)) { continue }
+        $dstSub = Join-Path $DestRoot $sub
+        Write-Host ("Merging Fallout: London '{0}' into destination..." -f $sub) -ForegroundColor Cyan
+        if ($canMove) {
+            # robocopy /MOVE on same volume transfers cleanly while merging directories
+            & robocopy $srcSub $dstSub /E /MOVE /R:2 /W:2 /NFL /NDL /NJH /NJS /NP | Out-Null
+            if ($LASTEXITCODE -ge 8) { throw "robocopy /MOVE failed for $sub (exit $LASTEXITCODE)" }
+        } else {
+            & robocopy $srcSub $dstSub /E /R:2 /W:2 /NFL /NDL /NJH /NJS /NP | Out-Null
+            if ($LASTEXITCODE -ge 8) { throw "robocopy failed for $sub (exit $LASTEXITCODE)" }
+        }
+    }
+
+    if (-not (Test-Path (Join-Path $DestRoot "Data\LondonWorldSpace.esm"))) {
+        throw "Merge failed: Data\LondonWorldSpace.esm missing in $DestRoot"
+    }
+}
+
+function Install-FolonContent([string]$DestRoot, [string]$ProvidedSource) {
+    if ($ProvidedSource) {
+        $root = Resolve-FolonPayloadRoot $ProvidedSource
+        if (-not $root) { throw "Could not find Data\LondonWorldSpace.esm inside: $ProvidedSource" }
+        Merge-FolonFolder -FolonRoot $root -DestRoot $DestRoot -MoveFiles:$false
+        return
+    }
+
+    Write-Host ""
+    Write-Host "Choose how to obtain Fallout: London (~39 GB):" -ForegroundColor Yellow
+    Write-Host "  [1] Download automatically from GOG via gogdl (Fallout: London is free on GOG)"
+    Write-Host "  [2] Use an already-downloaded Fallout: London folder (e.g. from GOG Galaxy)"
+    Write-Host "  [3] Use an offline GOG installer (setup_fallout_london_*.exe)"
+    $choice = Read-Host "Select option [1/2/3] (default 1)"
+    if (-not $choice) { $choice = "1" }
+
+    $staging = Join-Path $DestRoot "_FOLON_Staging"
+    if ($choice -eq "1") {
+        $gogdl = Ensure-Gogdl
+        $authJson = Join-Path $ToolsDir "gog_auth.json"
+        $authUrl = "https://auth.gog.com/auth?client_id=46899977096215655&redirect_uri=https%3A%2F%2Fembed.gog.com%2Fon_login_success%3Forigin%3Dclient&response_type=code&layout=client2"
+        Write-Host ""
+        Write-Host "Opening GOG login page in your browser..." -ForegroundColor Cyan
+        Write-Host "Make sure Fallout: London is claimed (Free) on your GOG account first:" -ForegroundColor Gray
+        Write-Host "  https://www.gog.com/en/game/fallout_london" -ForegroundColor Gray
+        Write-Host "After signing in at the blank redirect page, copy the entire URL (or the '?code=...' value) and paste it below." -ForegroundColor Gray
+        Start-Process $authUrl
+
+        $codeInput = (Read-Host "Paste GOG redirect URL or auth code").Trim()
+        if ($codeInput -match 'code=([^&\s]+)') {
+            $code = $Matches[1]
+        } else {
+            $code = $codeInput
+        }
+        if (-not $code) { throw "No GOG auth code provided." }
+
+        & $gogdl --auth-config-path $authJson auth --code $code
+        if ($LASTEXITCODE -ne 0) { throw "gogdl auth failed (exit $LASTEXITCODE)." }
+
+        New-Item -ItemType Directory -Force -Path $staging | Out-Null
+        Write-Host "Downloading Fallout: London (1491728574) into staging..." -ForegroundColor Cyan
+        & $gogdl --auth-config-path $authJson download 1491728574 --platform windows --path $staging
+        if ($LASTEXITCODE -ne 0) { throw "gogdl download failed (exit $LASTEXITCODE)." }
+
+        $root = Resolve-FolonPayloadRoot $staging
+        if (-not $root) { throw "Downloaded folder did not contain Data\LondonWorldSpace.esm inside $staging" }
+        Merge-FolonFolder -FolonRoot $root -DestRoot $DestRoot -MoveFiles:$true
+        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+    elseif ($choice -eq "2") {
+        $folder = (Read-Host "Enter path to existing Fallout: London folder").Trim().Trim('"')
+        $root = Resolve-FolonPayloadRoot $folder
+        if (-not $root) { throw "Could not find Data\LondonWorldSpace.esm inside: $folder" }
+        Merge-FolonFolder -FolonRoot $root -DestRoot $DestRoot -MoveFiles:$false
+        return
+    }
+    elseif ($choice -eq "3") {
+        $exePath = (Read-Host "Enter path to setup_fallout_london_*.exe").Trim().Trim('"')
+        if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) { throw "Installer not found: $exePath" }
+        New-Item -ItemType Directory -Force -Path $staging | Out-Null
+        Write-Host "Extracting offline GOG installer into staging (this may take a few minutes)..." -ForegroundColor Cyan
+        $p = Start-Process -FilePath $exePath -ArgumentList @("/DIR=`"$staging`"", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
+        if ($p.ExitCode -ne 0) { throw "Offline GOG installer exited with code $($p.ExitCode)." }
+        $root = Resolve-FolonPayloadRoot $staging
+        if (-not $root) { throw "Extracted installer did not contain Data\LondonWorldSpace.esm inside $staging" }
+        Merge-FolonFolder -FolonRoot $root -DestRoot $DestRoot -MoveFiles:$true
+        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+    else {
+        throw "Invalid option selected: $choice"
+    }
+}
+
+function Install-OverlayAndProfiles([string]$DestRoot) {
+    $f4sePlugins = Join-Path $DestRoot "Data\F4SE\Plugins"
+    New-Item -ItemType Directory -Force -Path $f4sePlugins | Out-Null
+
+    Copy-Item (Join-Path $PayloadDir "FixCanResumeStack.dll") (Join-Path $f4sePlugins "FixCanResumeStack.dll") -Force
+    Copy-Item (Join-Path $PayloadDir "ini\x-cell.toml") (Join-Path $f4sePlugins "x-cell.toml") -Force
+    Copy-Item (Join-Path $PayloadDir "ini\HighFPSPhysicsFix.ini") (Join-Path $f4sePlugins "HighFPSPhysicsFix.ini") -Force
+    Copy-Item (Join-Path $PayloadDir "LaunchFalloutLondon.exe") (Join-Path $DestRoot "LaunchFalloutLondon.exe") -Force
+    Copy-Item (Join-Path $AssetsDir  "Fallout4_london_icon.ico") (Join-Path $DestRoot "Fallout4_london_icon.ico") -Force
+
+    Set-Content -Path (Join-Path $DestRoot "steam_appid.txt") -Value "377160" -Encoding ASCII -NoNewline
+    $ccc = Join-Path $DestRoot "Fallout4.ccc"
+    if (Test-Path $ccc) { Remove-Item -Force $ccc }
+
+    $myGamesLondon = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "My Games\Fallout4_London"
+    $localLondon   = Join-Path $env:LOCALAPPDATA "Fallout4_London"
+    New-Item -ItemType Directory -Force -Path $myGamesLondon | Out-Null
+    New-Item -ItemType Directory -Force -Path $localLondon | Out-Null
+
+    Copy-Item (Join-Path $PayloadDir "ini\Fallout4.ini")      (Join-Path $myGamesLondon "Fallout4.ini") -Force
+    Copy-Item (Join-Path $PayloadDir "ini\Fallout4Prefs.ini") (Join-Path $myGamesLondon "Fallout4Prefs.ini") -Force
+
+    $pluginsContent = "# This file is used by Fallout4 to keep track of your downloaded content.`r`n# Please do not modify this file.`r`n*LondonWorldSpace.esm`r`n*LondonWorldSpace-DLCBlock.esp`r`n"
+    $dlcListContent = "DLCCoast.esm`r`nDLCNukaWorld.esm`r`nDLCRobot.esm`r`nDLCworkshop01.esm`r`nDLCworkshop02.esm`r`nDLCworkshop03.esm`r`nLondonWorldSpace.esm`r`n"
+    [System.IO.File]::WriteAllText((Join-Path $localLondon "Plugins.txt"), $pluginsContent, [System.Text.Encoding]::ASCII)
+    [System.IO.File]::WriteAllText((Join-Path $localLondon "DLCList.txt"), $dlcListContent, [System.Text.Encoding]::ASCII)
+
+    Write-Host ("Installed custom launcher, FixCanResumeStack.dll, tuned INIs, and isolated profiles.") -ForegroundColor Green
+}
+
+$VdfHelperSource = @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+
+namespace FolonInstaller
+{
+    public class VdfNode
+    {
+        public string Key;
+        public byte Type; // 0x00=Map, 0x01=String, 0x02=UInt32
+        public string StrValue;
+        public uint UIntValue;
+        public List<VdfNode> Children;
+    }
+
+    public static class SteamShortcuts
+    {
+        public static uint ComputeAppId(string quotedExe, string appName)
+        {
+            byte[] input = Encoding.UTF8.GetBytes(quotedExe + appName);
+            uint crc = 0xFFFFFFFFu;
+            for (int i = 0; i < input.Length; i++)
+            {
+                crc ^= input[i];
+                for (int j = 0; j < 8; j++)
+                {
+                    if ((crc & 1u) != 0)
+                        crc = (crc >> 1) ^ 0xEDB88320u;
+                    else
+                        crc >>= 1;
+                }
+            }
+            crc ^= 0xFFFFFFFFu;
+            return crc | 0x80000000u;
+        }
+
+        private static string ReadCStr(BinaryReader br)
+        {
+            List<byte> buf = new List<byte>();
+            while (br.BaseStream.Position < br.BaseStream.Length)
+            {
+                byte b = br.ReadByte();
+                if (b == 0) break;
+                buf.Add(b);
+            }
+            return Encoding.UTF8.GetString(buf.ToArray());
+        }
+
+        private static List<VdfNode> ReadMap(BinaryReader br)
+        {
+            List<VdfNode> list = new List<VdfNode>();
+            while (br.BaseStream.Position < br.BaseStream.Length)
+            {
+                byte t = br.ReadByte();
+                if (t == 0x08) break;
+                string k = ReadCStr(br);
+                VdfNode node = new VdfNode { Key = k, Type = t };
+                if (t == 0x00)
+                {
+                    node.Children = ReadMap(br);
+                }
+                else if (t == 0x01)
+                {
+                    node.StrValue = ReadCStr(br);
+                }
+                else if (t == 0x02)
+                {
+                    node.UIntValue = br.ReadUInt32();
+                }
+                else
+                {
+                    throw new InvalidDataException("Unsupported VDF type byte: " + t);
+                }
+                list.Add(node);
+            }
+            return list;
+        }
+
+        private static void WriteCStr(BinaryWriter bw, string s)
+        {
+            byte[] b = Encoding.UTF8.GetBytes(s ?? "");
+            bw.Write(b);
+            bw.Write((byte)0);
+        }
+
+        private static void WriteMap(BinaryWriter bw, List<VdfNode> nodes)
+        {
+            foreach (VdfNode n in nodes)
+            {
+                bw.Write(n.Type);
+                WriteCStr(bw, n.Key);
+                if (n.Type == 0x00)
+                {
+                    WriteMap(bw, n.Children ?? new List<VdfNode>());
+                }
+                else if (n.Type == 0x01)
+                {
+                    WriteCStr(bw, n.StrValue);
+                }
+                else if (n.Type == 0x02)
+                {
+                    bw.Write(n.UIntValue);
+                }
+            }
+            bw.Write((byte)0x08);
+        }
+
+        private static VdfNode StrNode(string k, string v)
+        {
+            return new VdfNode { Key = k, Type = 0x01, StrValue = v ?? "" };
+        }
+
+        private static VdfNode IntNode(string k, uint v)
+        {
+            return new VdfNode { Key = k, Type = 0x02, UIntValue = v };
+        }
+
+        public static uint UpsertShortcut(string vdfPath, string appName, string exePath, string startDir, string iconPath)
+        {
+            List<VdfNode> root;
+            if (File.Exists(vdfPath) && new FileInfo(vdfPath).Length > 0)
+            {
+                using (FileStream fs = File.OpenRead(vdfPath))
+                using (BinaryReader br = new BinaryReader(fs))
+                {
+                    root = ReadMap(br);
+                }
+            }
+            else
+            {
+                root = new List<VdfNode>
+                {
+                    new VdfNode { Key = "shortcuts", Type = 0x00, Children = new List<VdfNode>() }
+                };
+            }
+
+            VdfNode shortcutsNode = null;
+            foreach (VdfNode n in root)
+            {
+                if (string.Equals(n.Key, "shortcuts", StringComparison.OrdinalIgnoreCase) && n.Type == 0x00)
+                {
+                    shortcutsNode = n;
+                    break;
+                }
+            }
+            if (shortcutsNode == null)
+            {
+                shortcutsNode = new VdfNode { Key = "shortcuts", Type = 0x00, Children = new List<VdfNode>() };
+                root.Add(shortcutsNode);
+            }
+
+            string quotedExe = "\"" + exePath.Trim('"') + "\"";
+            string quotedDir = "\"" + startDir.Trim('"') + "\"";
+            uint appId = ComputeAppId(quotedExe, appName);
+
+            List<VdfNode> entryFields = new List<VdfNode>
+            {
+                IntNode("appid", appId),
+                StrNode("AppName", appName),
+                StrNode("Exe", quotedExe),
+                StrNode("StartDir", quotedDir),
+                StrNode("icon", iconPath),
+                StrNode("ShortcutPath", ""),
+                StrNode("LaunchOptions", ""),
+                IntNode("IsHidden", 0),
+                IntNode("AllowDesktopConfig", 1),
+                IntNode("AllowOverlay", 1),
+                IntNode("OpenVR", 0),
+                IntNode("Devkit", 0),
+                StrNode("DevkitGameID", ""),
+                IntNode("DevkitOverrideAppID", 0),
+                IntNode("LastPlayTime", 0),
+                StrNode("FlatpakAppID", ""),
+                StrNode("sortas", ""),
+                new VdfNode { Key = "tags", Type = 0x00, Children = new List<VdfNode>() }
+            };
+
+            VdfNode existing = null;
+            int maxIdx = -1;
+            foreach (VdfNode item in shortcutsNode.Children)
+            {
+                int idx;
+                if (int.TryParse(item.Key, out idx) && idx > maxIdx) maxIdx = idx;
+                if (item.Children == null) continue;
+                foreach (VdfNode f in item.Children)
+                {
+                    if ((string.Equals(f.Key, "AppName", StringComparison.OrdinalIgnoreCase) && string.Equals(f.StrValue, appName, StringComparison.OrdinalIgnoreCase)) ||
+                        (string.Equals(f.Key, "Exe", StringComparison.OrdinalIgnoreCase) && f.StrValue != null && f.StrValue.IndexOf("LaunchFalloutLondon.exe", StringComparison.OrdinalIgnoreCase) >= 0))
+                    {
+                        existing = item;
+                        break;
+                    }
+                }
+            }
+
+            if (existing != null)
+            {
+                existing.Children = entryFields;
+            }
+            else
+            {
+                shortcutsNode.Children.Add(new VdfNode
+                {
+                    Key = (maxIdx + 1).ToString(),
+                    Type = 0x00,
+                    Children = entryFields
+                });
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(vdfPath));
+            using (FileStream fs = File.Create(vdfPath))
+            using (BinaryWriter bw = new BinaryWriter(fs))
+            {
+                WriteMap(bw, root);
+            }
+            return appId;
+        }
+    }
+}
+'@
+
+function Register-SteamNonSteamShortcut([string]$SteamRoot, [string]$DestRoot, [string]$OverrideUserDataDir) {
+    Add-Type -TypeDefinition $VdfHelperSource -Language CSharp
+
+    $userDirs = New-Object System.Collections.Generic.List[System.IO.DirectoryInfo]
+    if ($OverrideUserDataDir) {
+        if (Test-Path $OverrideUserDataDir) {
+            $userDirs.Add((Get-Item $OverrideUserDataDir))
+        }
+    }
+    elseif ($SteamRoot) {
+        $userdata = Join-Path $SteamRoot "userdata"
+        if (Test-Path $userdata) {
+            foreach ($d in (Get-ChildItem -LiteralPath $userdata -Directory)) {
+                if ($d.Name -match '^\d+$' -and $d.Name -ne "0") {
+                    $userDirs.Add($d)
+                }
+            }
+        }
+    }
+
+    if ($userDirs.Count -eq 0) {
+        Write-Warning "No Steam userdata account directory found; skipping Steam shortcut registration."
+        return $null
+    }
+
+    $targetUserDir = $userDirs | Sort-Object {
+        $s = Join-Path $_.FullName "config\shortcuts.vdf"
+        if (Test-Path $s) { (Get-Item $s).LastWriteTimeUtc } else { $_.LastWriteTimeUtc }
+    } -Descending | Select-Object -First 1
+
+    $configDir = Join-Path $targetUserDir.FullName "config"
+    $vdfPath   = Join-Path $configDir "shortcuts.vdf"
+    $gridDir   = Join-Path $configDir "grid"
+    New-Item -ItemType Directory -Force -Path $configDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $gridDir | Out-Null
+
+    if (Test-Path $vdfPath) {
+        $bak = "{0}.bak.{1}" -f $vdfPath, (Get-Date -Format "yyyyMMddHHmmss")
+        Copy-Item -LiteralPath $vdfPath -Destination $bak -Force
+    }
+
+    $exePath  = Join-Path $DestRoot "LaunchFalloutLondon.exe"
+    $iconPath = Join-Path $DestRoot "Fallout4_london_icon.ico"
+    $appId = [FolonInstaller.SteamShortcuts]::UpsertShortcut($vdfPath, "Fallout: London", $exePath, $DestRoot, $iconPath)
+
+    Copy-Item (Join-Path $AssetsDir "steam_grid_portrait.png") (Join-Path $gridDir ("{0}p.png" -f $appId)) -Force
+    Copy-Item (Join-Path $AssetsDir "steam_grid_wide.png")     (Join-Path $gridDir ("{0}.png" -f $appId)) -Force
+    Copy-Item (Join-Path $AssetsDir "steam_grid_hero.png")     (Join-Path $gridDir ("{0}_hero.png" -f $appId)) -Force
+    Copy-Item (Join-Path $AssetsDir "Fallout4_london_icon.png") (Join-Path $gridDir ("{0}_logo.png" -f $appId)) -Force
+    Copy-Item (Join-Path $AssetsDir "Fallout4_london_icon.png") (Join-Path $gridDir ("{0}_icon.png" -f $appId)) -Force
+
+    Write-Host ("Registered 'Fallout: London' in Steam (userdata\{0}, AppID {1}) with custom top-hat artwork." -f $targetUserDir.Name, $appId) -ForegroundColor Green
+    return $appId
+}
+
+function New-DesktopShortcut([string]$DestRoot) {
+    $desktop = [Environment]::GetFolderPath("Desktop")
+    $lnkPath = Join-Path $desktop "Fallout London.lnk"
+    $wsh = New-Object -ComObject WScript.Shell
+    $sc = $wsh.CreateShortcut($lnkPath)
+    $sc.TargetPath = Join-Path $DestRoot "LaunchFalloutLondon.exe"
+    $sc.WorkingDirectory = $DestRoot
+    $sc.IconLocation = (Join-Path $DestRoot "Fallout4_london_icon.ico") + ",0"
+    $sc.Description = "Launch Fallout: London (Isolated 1.10.163.0 + F4SE)"
+    $sc.Save()
+    Write-Host ("Created Desktop shortcut: {0}" -f $lnkPath) -ForegroundColor Green
+}
+
+# ==================== MAIN ====================
+Write-Host "==========================================================" -ForegroundColor Cyan
+Write-Host "   Fallout: London Standalone Installer (for Steam FO4)   " -ForegroundColor Cyan
+Write-Host "==========================================================" -ForegroundColor Cyan
+
+Write-Section "1. Detecting Steam Fallout 4"
+$SteamRoot = Get-SteamInstallPath
+if (-not $SteamGameDir) {
+    $SteamGameDir = Find-SteamFallout4 $SteamRoot
+}
+if (-not $SteamGameDir -or -not (Test-Path (Join-Path $SteamGameDir "Fallout4.exe"))) {
+    $SteamGameDir = (Read-Host "Could not auto-detect Fallout 4. Enter path to your Steam Fallout 4 folder").Trim().Trim('"')
+}
+if (-not (Test-Path (Join-Path $SteamGameDir "Fallout4.exe"))) {
+    throw "Fallout4.exe not found in: $SteamGameDir"
+}
+
+$exeVer = (Get-Item (Join-Path $SteamGameDir "Fallout4.exe")).VersionInfo.FileVersion
+Write-Host ("Steam root     : {0}" -f $SteamRoot)
+Write-Host ("Fallout 4 path : {0}" -f $SteamGameDir)
+Write-Host ("Current exe ver: {0}" -f $exeVer)
+
+$missingEsms = @()
+foreach ($esm in $RequiredEsms) {
+    if (-not (Test-Path (Join-Path $SteamGameDir ("Data\" + $esm)))) {
+        $missingEsms += $esm
+    }
+}
+if ($missingEsms.Count -gt 0) {
+    Write-Warning ("Missing required DLC/Base ESM files in Data\: {0}" -f ($missingEsms -join ", "))
+    if (-not $DryRun) {
+        $cont = Read-Host "Fallout: London requires Fallout 4 + all 6 DLCs. Continue anyway? [y/N]"
+        if ($cont -notmatch '^[Yy]') { return }
+    }
+} else {
+    Write-Host "Verified Base + all 6 official DLCs." -ForegroundColor Green
+}
+
+Write-Section "2. Scanning Clean Base + DLC Files & Estimating Space"
+$Whitelist = Get-WhitelistFiles $SteamGameDir
+$BaseBytes = ($Whitelist | Measure-Object -Property Length -Sum).Sum
+$EstimatedTotal = $BaseBytes + $EstimatedFolonBytes
+
+Write-Host ("Clean Steam copy  : {0} ({1} files, excludes all Creation Club / mods)" -f (Format-GB $BaseBytes), $Whitelist.Count)
+Write-Host ("Fallout: London   : ~{0}" -f (Format-GB $EstimatedFolonBytes))
+Write-Host ("Total install size: ~{0} (recommended free space: >= 75 GB)" -f (Format-GB $EstimatedTotal)) -ForegroundColor Yellow
+
+if (-not $TargetDir) {
+    $driveRoot = [System.IO.Path]::GetPathRoot($SteamGameDir)
+    $defaultTarget = Join-Path $driveRoot "Fallout London"
+    if ($DryRun) {
+        $TargetDir = $defaultTarget
+    } else {
+        $inputTarget = (Read-Host ("Install Fallout: London to directory [default: {0}]" -f $defaultTarget)).Trim().Trim('"')
+        $TargetDir = if ($inputTarget) { $inputTarget } else { $defaultTarget }
+    }
+}
+
+$normSrc = [System.IO.Path]::GetFullPath($SteamGameDir).TrimEnd('\').ToLowerInvariant()
+$normDst = [System.IO.Path]::GetFullPath($TargetDir).TrimEnd('\').ToLowerInvariant()
+if ($normDst -eq $normSrc -or $normDst.StartsWith($normSrc + "\")) {
+    throw "Destination cannot be the same as or inside your existing Steam Fallout 4 folder ($SteamGameDir)."
+}
+
+$driveLetter = [System.IO.Path]::GetPathRoot($TargetDir).Substring(0, 1)
+$psDrive = Get-PSDrive -Name $driveLetter -ErrorAction SilentlyContinue
+if ($psDrive) {
+    Write-Host ("Target drive ({0}:) free space: {1}" -f $driveLetter, (Format-GB $psDrive.Free))
+    if ($psDrive.Free -lt ($EstimatedTotal + 3GB) -and -not $DryRun) {
+        $contSpace = Read-Host "Free space looks tight for a ~70 GB install. Continue anyway? [y/N]"
+        if ($contSpace -notmatch '^[Yy]') { return }
+    }
+}
+
+if ($DryRun) {
+    Write-Section "Dry-Run Verification"
+    $ccLeaks = $Whitelist | Where-Object { $_.Rel -match '(^|\\)(cc|Fallout4\.ccc|DLCUltraHighResolution|Fallout4 - TexturesPatch)' }
+    Write-Host ("Dry-run whitelist leaks check: {0} unwanted entries" -f $ccLeaks.Count)
+    if ($TestSteamUserDataDir) {
+        $testExe = Join-Path $TargetDir "LaunchFalloutLondon.exe"
+        $appId = Register-SteamNonSteamShortcut -SteamRoot $SteamRoot -DestRoot $TargetDir -OverrideUserDataDir $TestSteamUserDataDir
+        Write-Host ("Dry-run VDF shortcut test AppID: {0} (Exe: {1})" -f $appId, $testExe)
+    }
+    Write-Host "Dry-run completed cleanly with zero changes to live Steam/game folders." -ForegroundColor Green
+    return
+}
+
+Write-Section "3. Copying Clean Steam Base + DLCs"
+Copy-WhitelistFiles -Whitelist $Whitelist -DestRoot $TargetDir
+
+if (-not $SkipDepotDownloader) {
+    Write-Section "4. Differential Downgrade to 1.10.163.0"
+    Invoke-DepotDowngrade -DestRoot $TargetDir
+} else {
+    Write-Host "Skipping DepotDownloader step (-SkipDepotDownloader)." -ForegroundColor Yellow
+}
+
+if (-not $SkipGogDownload) {
+    Write-Section "5. Downloading & Installing Fallout: London"
+    Install-FolonContent -DestRoot $TargetDir -ProvidedSource $FolonSourceDir
+} else {
+    Write-Host "Skipping Fallout: London download (-SkipGogDownload)." -ForegroundColor Yellow
+}
+
+Write-Section "6. Applying Fixes, Tuned Configs & Launcher"
+Install-OverlayAndProfiles -DestRoot $TargetDir
+
+if (-not $SkipSteamShortcut) {
+    Write-Section "7. Registering Non-Steam Game & Custom Artwork"
+    $null = Register-SteamNonSteamShortcut -SteamRoot $SteamRoot -DestRoot $TargetDir -OverrideUserDataDir $TestSteamUserDataDir
+    New-DesktopShortcut -DestRoot $TargetDir
+}
+
+Write-Host ""
+Write-Host "==========================================================" -ForegroundColor Green
+Write-Host " Fallout: London installation complete!" -ForegroundColor Green
+Write-Host (" Game folder : {0}" -f $TargetDir)
+Write-Host " Restart Steam once so 'Fallout: London' and its custom artwork appear in your Library."
+Write-Host " Launch 'Fallout: London' via Steam or the Desktop shortcut — your Steam CC saves stay untouched."
+Write-Host "==========================================================" -ForegroundColor Green
+
