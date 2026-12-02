@@ -10,8 +10,10 @@ param(
     [switch]$SkipDepotDownloader,
     [switch]$SkipGogDownload,
     [switch]$SkipSteamShortcut,
+    [switch]$ForceConfig,
     [switch]$DryRun,
-    [string]$TestSteamUserDataDir
+    [string]$TestSteamUserDataDir,
+    [string]$TestProfileRoot
 )
 
 $ErrorActionPreference = "Stop"
@@ -442,11 +444,92 @@ function Install-FolonContent([string]$DestRoot, [string]$ProvidedSource) {
     }
 }
 
+function Set-IniKeyValue([string]$Path, [string]$Section, [string]$Key, [string]$Value) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $lines = [System.Collections.Generic.List[string]](Get-Content -LiteralPath $Path -Encoding UTF8)
+    $secHeader = "[{0}]" -f $Section
+    $secIdx = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i].Trim() -ieq $secHeader) { $secIdx = $i; break }
+    }
+    if ($secIdx -lt 0) {
+        $lines.Add($secHeader)
+        $lines.Add(("{0}={1}" -f $Key, $Value))
+    } else {
+        $updated = $false
+        $insertAt = $secIdx + 1
+        for ($i = $secIdx + 1; $i -lt $lines.Count; $i++) {
+            $t = $lines[$i].Trim()
+            if ($t -match '^\[.+\]$') { break }
+            $insertAt = $i + 1
+            if ($t -match ("^{0}\s*=" -f [regex]::Escape($Key))) {
+                $lines[$i] = "{0}={1}" -f $Key, $Value
+                $updated = $true
+                break
+            }
+        }
+        if (-not $updated) {
+            $lines.Insert($insertAt, ("{0}={1}" -f $Key, $Value))
+        }
+    }
+    [System.IO.File]::WriteAllLines($Path, $lines, [System.Text.Encoding]::ASCII)
+}
+
+function Get-HostDisplayAndCpu {
+    $w = 1920; $h = 1080
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        if ($b -and $b.Width -ge 800 -and $b.Height -ge 600) {
+            $w = [int]$b.Width
+            $h = [int]$b.Height
+        }
+    } catch {}
+    $threads = [Math]::Max(4, [Math]::Min(12, [Environment]::ProcessorCount))
+    return @{ Width = $w; Height = $h; Threads = $threads }
+}
+
+function Update-HardwarePrefs([string]$PrefsPath, $HostInfo) {
+    if (-not (Test-Path -LiteralPath $PrefsPath)) { return }
+    Set-IniKeyValue $PrefsPath "Display" "iSize W" ([string]$HostInfo.Width)
+    Set-IniKeyValue $PrefsPath "Display" "iSize H" ([string]$HostInfo.Height)
+    Set-IniKeyValue $PrefsPath "Display" "bFull Screen" "0"
+    Set-IniKeyValue $PrefsPath "Display" "bBorderless" "1"
+    Set-IniKeyValue $PrefsPath "Display" "bMaximizeWindow" "0"
+    Set-IniKeyValue $PrefsPath "General" "iNumHWThreads" ([string]$HostInfo.Threads)
+}
+
+function Test-VcRedistX64([switch]$PromptInstall) {
+    $dll = Join-Path $env:SystemRoot "System32\VCRUNTIME140_1.dll"
+    if (Test-Path -LiteralPath $dll) {
+        Write-Host "VC++ 2015-2022 x64 runtime : OK (VCRUNTIME140_1.dll present)" -ForegroundColor Green
+        return $true
+    }
+    Write-Warning "Missing VCRUNTIME140_1.dll (Visual C++ 2015-2022 x64 Redistributable). F4SE plugins require it to load."
+    if (-not $PromptInstall) { return $false }
+
+    $ans = Read-Host "Download and install official Microsoft VC++ x64 Redistributable now? [Y/n]"
+    if ($ans -match '^[Nn]') { return $false }
+
+    $vcExe = Join-Path $ToolsDir "vc_redist.x64.exe"
+    New-Item -ItemType Directory -Force -Path $ToolsDir | Out-Null
+    Write-Host "Downloading vc_redist.x64.exe..." -ForegroundColor Yellow
+    Invoke-WebRequest -Uri "https://aka.ms/vs/17/release/vc_redist.x64.exe" -OutFile $vcExe -UseBasicParsing
+    $p = Start-Process -FilePath $vcExe -ArgumentList @("/install", "/quiet", "/norestart") -Wait -PassThru
+    Remove-Item -LiteralPath $vcExe -Force -ErrorAction SilentlyContinue
+    if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) {
+        throw "vc_redist.x64.exe failed with exit code $($p.ExitCode)."
+    }
+    Write-Host "Installed Microsoft VC++ 2015-2022 x64 Redistributable." -ForegroundColor Green
+    return $true
+}
+
 function Install-OverlayAndProfiles([string]$DestRoot) {
     $f4sePlugins = Join-Path $DestRoot "Data\F4SE\Plugins"
     New-Item -ItemType Directory -Force -Path $f4sePlugins | Out-Null
 
     Copy-Item (Join-Path $PayloadDir "FixCanResumeStack.dll") (Join-Path $f4sePlugins "FixCanResumeStack.dll") -Force
+    Copy-Item (Join-Path $PayloadDir "HangRescue.dll") (Join-Path $f4sePlugins "HangRescue.dll") -Force
     Copy-Item (Join-Path $PayloadDir "ini\x-cell.toml") (Join-Path $f4sePlugins "x-cell.toml") -Force
     Copy-Item (Join-Path $PayloadDir "ini\HighFPSPhysicsFix.ini") (Join-Path $f4sePlugins "HighFPSPhysicsFix.ini") -Force
     Copy-Item (Join-Path $PayloadDir "LaunchFalloutLondon.exe") (Join-Path $DestRoot "LaunchFalloutLondon.exe") -Force
@@ -456,20 +539,68 @@ function Install-OverlayAndProfiles([string]$DestRoot) {
     $ccc = Join-Path $DestRoot "Fallout4.ccc"
     if (Test-Path $ccc) { Remove-Item -Force $ccc }
 
-    $myGamesLondon = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "My Games\Fallout4_London"
-    $localLondon   = Join-Path $env:LOCALAPPDATA "Fallout4_London"
+    $myGamesBase = if ($TestProfileRoot) { Join-Path $TestProfileRoot "MyGames" } else { Join-Path ([Environment]::GetFolderPath("MyDocuments")) "My Games" }
+    $localBase   = if ($TestProfileRoot) { Join-Path $TestProfileRoot "LocalApp" } else { $env:LOCALAPPDATA }
+
+    $myGamesLondon = Join-Path $myGamesBase "Fallout4_London"
+    $localLondon   = Join-Path $localBase "Fallout4_London"
     New-Item -ItemType Directory -Force -Path $myGamesLondon | Out-Null
     New-Item -ItemType Directory -Force -Path $localLondon | Out-Null
 
-    Copy-Item (Join-Path $PayloadDir "ini\Fallout4.ini")      (Join-Path $myGamesLondon "Fallout4.ini") -Force
-    Copy-Item (Join-Path $PayloadDir "ini\Fallout4Prefs.ini") (Join-Path $myGamesLondon "Fallout4Prefs.ini") -Force
+    $docIni   = Join-Path $myGamesLondon "Fallout4.ini"
+    $docPrefs = Join-Path $myGamesLondon "Fallout4Prefs.ini"
+    if ($ForceConfig -or -not (Test-Path -LiteralPath $docIni)) {
+        Copy-Item (Join-Path $PayloadDir "ini\Fallout4.ini") $docIni -Force
+    }
+    if ($ForceConfig -or -not (Test-Path -LiteralPath $docPrefs)) {
+        Copy-Item (Join-Path $PayloadDir "ini\Fallout4Prefs.ini") $docPrefs -Force
+    }
+
+    $hostInfo = Get-HostDisplayAndCpu
+    Update-HardwarePrefs -PrefsPath $docPrefs -HostInfo $hostInfo
+    Update-HardwarePrefs -PrefsPath (Join-Path $DestRoot "Fallout4\Fallout4Prefs.ini") -HostInfo $hostInfo
 
     $pluginsContent = "# This file is used by Fallout4 to keep track of your downloaded content.`r`n# Please do not modify this file.`r`n*LondonWorldSpace.esm`r`n*LondonWorldSpace-DLCBlock.esp`r`n"
     $dlcListContent = "DLCCoast.esm`r`nDLCNukaWorld.esm`r`nDLCRobot.esm`r`nDLCworkshop01.esm`r`nDLCworkshop02.esm`r`nDLCworkshop03.esm`r`nLondonWorldSpace.esm`r`n"
     [System.IO.File]::WriteAllText((Join-Path $localLondon "Plugins.txt"), $pluginsContent, [System.Text.Encoding]::ASCII)
     [System.IO.File]::WriteAllText((Join-Path $localLondon "DLCList.txt"), $dlcListContent, [System.Text.Encoding]::ASCII)
 
-    Write-Host ("Installed custom launcher, FixCanResumeStack.dll, tuned INIs, and isolated profiles.") -ForegroundColor Green
+    Write-Host ("Configured {0}x{1} borderless ({2} threads), FixCanResumeStack.dll, HangRescue.dll, and isolated profiles." -f $hostInfo.Width, $hostInfo.Height, $hostInfo.Threads) -ForegroundColor Green
+}
+
+function Test-FolonInstallIntegrity([string]$DestRoot) {
+    $requiredPaths = @(
+        "Fallout4.exe",
+        "f4se_loader.exe",
+        "f4se_1_10_163.dll",
+        "LaunchFalloutLondon.exe",
+        "steam_appid.txt",
+        "Data\Fallout4.esm",
+        "Data\LondonWorldSpace.esm",
+        "Data\LondonWorldSpace-DLCBlock.esp",
+        "Data\F4SE\Plugins\FixCanResumeStack.dll",
+        "Data\F4SE\Plugins\HangRescue.dll",
+        "Data\F4SE\Plugins\HighFPSPhysicsFix.ini",
+        "Data\F4SE\Plugins\x-cell.toml"
+    )
+    $missing = @()
+    foreach ($rel in $requiredPaths) {
+        if (-not (Test-Path -LiteralPath (Join-Path $DestRoot $rel))) {
+            $missing += $rel
+        }
+    }
+    if ($missing.Count -gt 0) {
+        throw ("Post-install verification failed; missing files: {0}" -f ($missing -join ", "))
+    }
+    if (Test-Path -LiteralPath (Join-Path $DestRoot "Fallout4.ccc")) {
+        throw "Post-install verification failed: unexpected Fallout4.ccc found in isolated directory."
+    }
+    $ver = (Get-Item (Join-Path $DestRoot "Fallout4.exe")).VersionInfo.FileVersion
+    if ($ver -notlike "1.10.163*") {
+        Write-Warning ("Expected Fallout4.exe 1.10.163.0, found '{0}'." -f $ver)
+    } else {
+        Write-Host ("Integrity check passed (Fallout4.exe {0}, F4SE, FOLON, HangRescue, FixCanResumeStack verified)." -f $ver) -ForegroundColor Green
+    }
 }
 
 $VdfHelperSource = @'
@@ -731,6 +862,28 @@ function Register-SteamNonSteamShortcut([string]$SteamRoot, [string]$DestRoot, [
     New-Item -ItemType Directory -Force -Path $configDir | Out-Null
     New-Item -ItemType Directory -Force -Path $gridDir | Out-Null
 
+    $didShutdownSteam = $false
+    if (-not $OverrideUserDataDir -and $SteamRoot) {
+        $steamProc = Get-Process -Name "steam" -ErrorAction SilentlyContinue
+        if ($steamProc) {
+            Write-Host "Steam is running; closing Steam temporarily so it doesn't overwrite shortcuts.vdf on exit..." -ForegroundColor Yellow
+            $steamExe = Join-Path $SteamRoot "steam.exe"
+            if (Test-Path $steamExe) {
+                & $steamExe -shutdown
+                for ($w = 0; $w -lt 30; $w++) {
+                    if (-not (Get-Process -Name "steam" -ErrorAction SilentlyContinue)) {
+                        $didShutdownSteam = $true
+                        break
+                    }
+                    Start-Sleep -Milliseconds 500
+                }
+                if (-not $didShutdownSteam) {
+                    Write-Warning "Steam did not exit within 15s; please restart Steam manually after setup so shortcuts.vdf isn't overwritten."
+                }
+            }
+        }
+    }
+
     if (Test-Path $vdfPath) {
         $bak = "{0}.bak.{1}" -f $vdfPath, (Get-Date -Format "yyyyMMddHHmmss")
         Copy-Item -LiteralPath $vdfPath -Destination $bak -Force
@@ -747,6 +900,11 @@ function Register-SteamNonSteamShortcut([string]$SteamRoot, [string]$DestRoot, [
     Copy-Item (Join-Path $AssetsDir "Fallout4_london_icon.png") (Join-Path $gridDir ("{0}_icon.png" -f $appId)) -Force
 
     Write-Host ("Registered 'Fallout: London' in Steam (userdata\{0}, AppID {1}) with custom top-hat artwork." -f $targetUserDir.Name, $appId) -ForegroundColor Green
+    if ($didShutdownSteam) {
+        $steamExe = Join-Path $SteamRoot "steam.exe"
+        Start-Process -FilePath $steamExe | Out-Null
+        Write-Host "Relaunched Steam with 'Fallout: London' ready in your Library." -ForegroundColor Green
+    }
     return $appId
 }
 
@@ -761,6 +919,16 @@ function New-DesktopShortcut([string]$DestRoot) {
     $sc.Description = "Launch Fallout: London (Isolated 1.10.163.0 + F4SE)"
     $sc.Save()
     Write-Host ("Created Desktop shortcut: {0}" -f $lnkPath) -ForegroundColor Green
+
+    $restoreLnk = Join-Path $DestRoot "Restore Steam FO4 Profile.lnk"
+    $rc = $wsh.CreateShortcut($restoreLnk)
+    $rc.TargetPath = Join-Path $DestRoot "LaunchFalloutLondon.exe"
+    $rc.Arguments = "--restore-steam"
+    $rc.WorkingDirectory = $DestRoot
+    $rc.IconLocation = (Join-Path $DestRoot "Fallout4_london_icon.ico") + ",0"
+    $rc.Description = "Restore Documents\My Games\Fallout4 back to Steam Creation Club after an unclean exit"
+    $rc.Save()
+    Write-Host ("Created recovery shortcut: {0}" -f $restoreLnk) -ForegroundColor Green
 }
 
 # ==================== MAIN ====================
@@ -800,6 +968,8 @@ if ($missingEsms.Count -gt 0) {
 } else {
     Write-Host "Verified Base + all 6 official DLCs." -ForegroundColor Green
 }
+
+$null = Test-VcRedistX64 -PromptInstall:(-not $DryRun)
 
 Write-Section "2. Scanning Clean Base + DLC Files & Estimating Space"
 $Whitelist = Get-WhitelistFiles $SteamGameDir
@@ -846,6 +1016,11 @@ if ($DryRun) {
         $appId = Register-SteamNonSteamShortcut -SteamRoot $SteamRoot -DestRoot $TargetDir -OverrideUserDataDir $TestSteamUserDataDir
         Write-Host ("Dry-run VDF shortcut test AppID: {0} (Exe: {1})" -f $appId, $testExe)
     }
+    if ($TestProfileRoot) {
+        $mockGame = Join-Path $TestProfileRoot "Game"
+        Install-OverlayAndProfiles -DestRoot $mockGame
+        Write-Host ("Dry-run overlay & profile test completed in: {0}" -f $TestProfileRoot) -ForegroundColor Green
+    }
     Write-Host "Dry-run completed cleanly with zero changes to live Steam/game folders." -ForegroundColor Green
     return
 }
@@ -869,6 +1044,7 @@ if (-not $SkipGogDownload) {
 
 Write-Section "6. Applying Fixes, Tuned Configs & Launcher"
 Install-OverlayAndProfiles -DestRoot $TargetDir
+Test-FolonInstallIntegrity -DestRoot $TargetDir
 
 if (-not $SkipSteamShortcut) {
     Write-Section "7. Registering Non-Steam Game & Custom Artwork"

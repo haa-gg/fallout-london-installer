@@ -1,7 +1,7 @@
 # X-CELL FALLOUT 4 PLUGIN SETTINGS
 
 [Patches]
-bThreads=true					# All threads have priority above idle, process above normal, for adequate latency, prohibition on changing processor cores.
+bThreads=false					# All threads have priority above idle, process above normal, for adequate latency, prohibition on changing processor cores.
 bMemory=true					# Replaced memory manager and scrap heap, also functions for working with memory.
 bFacegen=false					# Enables facegen support and removes freezes.
 bIO=true						# Replacing file search functions with a newer one and use OS file cache for less disk access (Actual only HDD).
