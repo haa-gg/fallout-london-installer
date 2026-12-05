@@ -10,6 +10,7 @@ param(
     [switch]$SkipDepotDownloader,
     [switch]$SkipGogDownload,
     [switch]$SkipSteamShortcut,
+    [switch]$SkipBugfixPatch,
     [switch]$ForceConfig,
     [switch]$DryRun,
     [string]$TestSteamUserDataDir,
@@ -524,12 +525,25 @@ function Test-VcRedistX64([switch]$PromptInstall) {
     return $true
 }
 
-function Install-OverlayAndProfiles([string]$DestRoot) {
+function Install-OverlayAndProfiles([string]$DestRoot, [bool]$IncludeBugfixes = $true) {
     $f4sePlugins = Join-Path $DestRoot "Data\F4SE\Plugins"
     New-Item -ItemType Directory -Force -Path $f4sePlugins | Out-Null
 
-    Copy-Item (Join-Path $PayloadDir "FixCanResumeStack.dll") (Join-Path $f4sePlugins "FixCanResumeStack.dll") -Force
-    Copy-Item (Join-Path $PayloadDir "HangRescue.dll") (Join-Path $f4sePlugins "HangRescue.dll") -Force
+    if ($IncludeBugfixes) {
+        Copy-Item (Join-Path $PayloadDir "FixCanResumeStack.dll") (Join-Path $f4sePlugins "FixCanResumeStack.dll") -Force
+        Copy-Item (Join-Path $PayloadDir "HangRescue.dll") (Join-Path $f4sePlugins "HangRescue.dll") -Force
+
+        $patchSrc = Join-Path $PayloadDir "bugfix_patch"
+        if (Test-Path (Join-Path $patchSrc "FOLON_QuestBugfixes.esp")) {
+            Copy-Item (Join-Path $patchSrc "FOLON_QuestBugfixes.esp") (Join-Path $DestRoot "Data\FOLON_QuestBugfixes.esp") -Force
+            $scriptsDst = Join-Path $DestRoot "Data\Scripts\FOLON_QuestBugfixes"
+            $sourceDst  = Join-Path $DestRoot "Data\Scripts\Source\User\FOLON_QuestBugfixes"
+            New-Item -ItemType Directory -Force -Path $scriptsDst | Out-Null
+            New-Item -ItemType Directory -Force -Path $sourceDst  | Out-Null
+            Copy-Item (Join-Path $patchSrc "Scripts\FOLON_QuestBugfixes\BugfixMonitor.pex") (Join-Path $scriptsDst "BugfixMonitor.pex") -Force
+            Copy-Item (Join-Path $patchSrc "Scripts\Source\User\FOLON_QuestBugfixes\BugfixMonitor.psc") (Join-Path $sourceDst "BugfixMonitor.psc") -Force
+        }
+    }
     Copy-Item (Join-Path $PayloadDir "ini\x-cell.toml") (Join-Path $f4sePlugins "x-cell.toml") -Force
     Copy-Item (Join-Path $PayloadDir "ini\HighFPSPhysicsFix.ini") (Join-Path $f4sePlugins "HighFPSPhysicsFix.ini") -Force
     Copy-Item (Join-Path $PayloadDir "LaunchFalloutLondon.exe") (Join-Path $DestRoot "LaunchFalloutLondon.exe") -Force
@@ -561,14 +575,18 @@ function Install-OverlayAndProfiles([string]$DestRoot) {
     Update-HardwarePrefs -PrefsPath (Join-Path $DestRoot "Fallout4\Fallout4Prefs.ini") -HostInfo $hostInfo
 
     $pluginsContent = "# This file is used by Fallout4 to keep track of your downloaded content.`r`n# Please do not modify this file.`r`n*LondonWorldSpace.esm`r`n*LondonWorldSpace-DLCBlock.esp`r`n"
+    if ($IncludeBugfixes -and (Test-Path (Join-Path $DestRoot "Data\FOLON_QuestBugfixes.esp"))) {
+        $pluginsContent += "*FOLON_QuestBugfixes.esp`r`n"
+    }
     $dlcListContent = "DLCCoast.esm`r`nDLCNukaWorld.esm`r`nDLCRobot.esm`r`nDLCworkshop01.esm`r`nDLCworkshop02.esm`r`nDLCworkshop03.esm`r`nLondonWorldSpace.esm`r`n"
     [System.IO.File]::WriteAllText((Join-Path $localLondon "Plugins.txt"), $pluginsContent, [System.Text.Encoding]::ASCII)
     [System.IO.File]::WriteAllText((Join-Path $localLondon "DLCList.txt"), $dlcListContent, [System.Text.Encoding]::ASCII)
 
-    Write-Host ("Configured {0}x{1} borderless ({2} threads), FixCanResumeStack.dll, HangRescue.dll, and isolated profiles." -f $hostInfo.Width, $hostInfo.Height, $hostInfo.Threads) -ForegroundColor Green
+    $patchMsg = if ($IncludeBugfixes) { "FixCanResumeStack.dll, HangRescue.dll, FOLON_QuestBugfixes.esp" } else { "optional bugfixes skipped" }
+    Write-Host ("Configured {0}x{1} borderless ({2} threads), {3}, and isolated profiles." -f $hostInfo.Width, $hostInfo.Height, $hostInfo.Threads, $patchMsg) -ForegroundColor Green
 }
 
-function Test-FolonInstallIntegrity([string]$DestRoot) {
+function Test-FolonInstallIntegrity([string]$DestRoot, [bool]$IncludeBugfixes = $true) {
     $requiredPaths = @(
         "Fallout4.exe",
         "f4se_loader.exe",
@@ -578,11 +596,17 @@ function Test-FolonInstallIntegrity([string]$DestRoot) {
         "Data\Fallout4.esm",
         "Data\LondonWorldSpace.esm",
         "Data\LondonWorldSpace-DLCBlock.esp",
-        "Data\F4SE\Plugins\FixCanResumeStack.dll",
-        "Data\F4SE\Plugins\HangRescue.dll",
         "Data\F4SE\Plugins\HighFPSPhysicsFix.ini",
         "Data\F4SE\Plugins\x-cell.toml"
     )
+    if ($IncludeBugfixes) {
+        $requiredPaths += @(
+            "Data\F4SE\Plugins\FixCanResumeStack.dll",
+            "Data\F4SE\Plugins\HangRescue.dll",
+            "Data\FOLON_QuestBugfixes.esp",
+            "Data\Scripts\FOLON_QuestBugfixes\BugfixMonitor.pex"
+        )
+    }
     $missing = @()
     foreach ($rel in $requiredPaths) {
         if (-not (Test-Path -LiteralPath (Join-Path $DestRoot $rel))) {
@@ -1018,7 +1042,7 @@ if ($DryRun) {
     }
     if ($TestProfileRoot) {
         $mockGame = Join-Path $TestProfileRoot "Game"
-        Install-OverlayAndProfiles -DestRoot $mockGame
+        Install-OverlayAndProfiles -DestRoot $mockGame -IncludeBugfixes (-not $SkipBugfixPatch)
         Write-Host ("Dry-run overlay & profile test completed in: {0}" -f $TestProfileRoot) -ForegroundColor Green
     }
     Write-Host "Dry-run completed cleanly with zero changes to live Steam/game folders." -ForegroundColor Green
@@ -1043,8 +1067,18 @@ if (-not $SkipGogDownload) {
 }
 
 Write-Section "6. Applying Fixes, Tuned Configs & Launcher"
-Install-OverlayAndProfiles -DestRoot $TargetDir
-Test-FolonInstallIntegrity -DestRoot $TargetDir
+$includeBugfixes = -not $SkipBugfixPatch
+if ($includeBugfixes) {
+    Write-Host ""
+    Write-Host "Optional Community Bugfix Pack includes:" -ForegroundColor Yellow
+    Write-Host "  - FixCanResumeStack.dll  : Fixes 60-second save/quicksave freeze"
+    Write-Host "  - HangRescue.dll         : Prevents PC/Task Manager lockup (Ctrl+Alt+Backspace force-kill)"
+    Write-Host "  - FOLON_QuestBugfixes.esp: Auto-unsticks Swan & Mitre (InsideSMScene/Nelson) & Fidei Defensor (Escape)"
+    $bfChoice = Read-Host "Install optional Community Bugfix Pack? [Y/n]"
+    if ($bfChoice -match '^[Nn]') { $includeBugfixes = $false }
+}
+Install-OverlayAndProfiles -DestRoot $TargetDir -IncludeBugfixes $includeBugfixes
+Test-FolonInstallIntegrity -DestRoot $TargetDir -IncludeBugfixes $includeBugfixes
 
 if (-not $SkipSteamShortcut) {
     Write-Section "7. Registering Non-Steam Game & Custom Artwork"

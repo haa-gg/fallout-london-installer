@@ -10,10 +10,13 @@ What this does:
    back to Fallout 4 1.10.163.0 (saves downloading ~20+ GB of matching .ba2s).
 4. Downloads and merges Fallout: London (~39 GB, free on GOG) via gogdl (or uses
    an already-downloaded GOG folder or offline setup_fallout_london_*.exe).
-5. Applies FixCanResumeStack.dll (fixes 60s save freeze), HangRescue.dll (prevents
-   PC/cursor lockups; Ctrl+Alt+Backspace force-kills hung game), borderless flip-model
-   INI/F4SE settings matched to your monitor/CPU, and LaunchFalloutLondon.exe.
-6. Safely restarts Steam (if open), registers "Fallout: London" as a second Non-Steam
+5. Optionally installs the Community Bugfix Pack (prompted [Y/n] or -SkipBugfixPatch):
+   - FixCanResumeStack.dll (fixes 60s save freeze)
+   - HangRescue.dll (prevents PC/cursor lockups; Ctrl+Alt+Backspace force-kills)
+   - FOLON_QuestBugfixes.esp (ESL plugin auto-unsticking Swan & Mitre / Fidei Defensor)
+6. Applies borderless flip-model INI settings matched to your monitor/CPU and
+   LaunchFalloutLondon.exe.
+7. Safely restarts Steam (if open), registers "Fallout: London" as a second Non-Steam
    game with custom library artwork, and adds a Restore Steam FO4 Profile shortcut.
    On launch/exit, LaunchFalloutLondon.exe cleanly swaps:
      - Documents\My Games\Fallout4_SteamCC <-> Fallout4_London

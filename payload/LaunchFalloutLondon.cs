@@ -72,7 +72,12 @@ namespace FolonLauncher
                 string pluginsTxt = Path.Combine(localFo4, "plugins.txt");
                 if (!File.Exists(pluginsTxt) || !File.ReadAllText(pluginsTxt).Contains("LondonWorldSpace.esm"))
                 {
-                    File.WriteAllText(pluginsTxt, "*LondonWorldSpace.esm\r\n*LondonWorldSpace-DLCBlock.esp\r\n");
+                    string basePlugins = "*LondonWorldSpace.esm\r\n*LondonWorldSpace-DLCBlock.esp\r\n";
+                    if (File.Exists(Path.Combine(GameDir, "Data", "FOLON_QuestBugfixes.esp")))
+                    {
+                        basePlugins += "*FOLON_QuestBugfixes.esp\r\n";
+                    }
+                    File.WriteAllText(pluginsTxt, basePlugins);
                 }
 
                 var psi = new ProcessStartInfo
