@@ -15,10 +15,12 @@ What this does:
    - HangRescue.dll (prevents PC/cursor lockups; Ctrl+Alt+Backspace force-kills)
    - FOLON_QuestBugfixes.esp (ESL plugin auto-unsticking Swan & Mitre / Fidei Defensor)
 6. Applies borderless flip-model INI settings matched to your monitor/CPU and
-   LaunchFalloutLondon.exe.
+   LaunchFalloutLondon.exe (also sets the top-hat Fallout: London icon on the
+   Windows Taskbar while both the installer and the game are running).
 7. Safely restarts Steam (if open), registers "Fallout: London" as a second Non-Steam
-   game with custom library artwork, and adds a Restore Steam FO4 Profile shortcut.
-   On launch/exit, LaunchFalloutLondon.exe cleanly swaps:
+   game with custom library artwork, creates Desktop & Start Menu shortcuts, and
+   adds a Restore Steam FO4 Profile shortcut. On launch/exit, LaunchFalloutLondon.exe
+   cleanly swaps:
      - Documents\My Games\Fallout4_SteamCC <-> Fallout4_London
      - %LOCALAPPDATA%\Fallout4_SteamCC    <-> Fallout4_London
 

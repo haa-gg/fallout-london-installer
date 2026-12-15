@@ -25,6 +25,134 @@ $AssetsDir  = Join-Path $ScriptRoot "assets"
 $PayloadDir = Join-Path $ScriptRoot "payload"
 $ToolsDir   = Join-Path $ScriptRoot "tools"
 
+$TaskbarHelperSource = @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+
+namespace FolonInstaller {
+    public static class TaskbarHelper {
+        static IntPtr _hBig = IntPtr.Zero;
+        static IntPtr _hSmall = IntPtr.Zero;
+
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GetConsoleWindow();
+
+        [DllImport("user32.dll")]
+        static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr LoadImage(IntPtr hInst, string lpszName, uint uType, int cxDesired, int cyDesired, uint fuLoad);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+
+        [DllImport("shell32.dll")]
+        static extern int SHGetPropertyStoreForWindow(IntPtr hwnd, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out object propertyStore);
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        static extern int SHGetPropertyStoreFromParsingName(string pszPath, IntPtr pbc, uint flags, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out object ppv);
+
+        [DllImport("ole32.dll")]
+        static extern int PropVariantClear(ref PropVariant pvar);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct PropertyKey {
+            public Guid fmtid;
+            public uint pid;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct PropVariant {
+            public ushort vt;
+            public ushort wReserved1;
+            public ushort wReserved2;
+            public ushort wReserved3;
+            public IntPtr p;
+            public IntPtr p2;
+        }
+
+        [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IPropertyStore {
+            int GetCount(out uint cProps);
+            int GetAt(uint iProp, out PropertyKey pkey);
+            int GetValue(ref PropertyKey key, out PropVariant pv);
+            int SetValue(ref PropertyKey key, ref PropVariant pv);
+            int Commit();
+        }
+
+        static void SetPropString(IPropertyStore store, Guid fmtid, uint pid, string value) {
+            PropertyKey pk = new PropertyKey { fmtid = fmtid, pid = pid };
+            PropVariant pv = new PropVariant { vt = 31, p = Marshal.StringToCoTaskMemUni(value) };
+            try { store.SetValue(ref pk, ref pv); }
+            finally { PropVariantClear(ref pv); }
+        }
+
+        public static bool SetConsoleTaskbarIcon(string icoPath, string appId, string displayName) {
+            if (string.IsNullOrEmpty(icoPath) || !File.Exists(icoPath)) return false;
+            IntPtr hwnd = GetConsoleWindow();
+            if (hwnd == IntPtr.Zero || !IsWindowVisible(hwnd)) return false;
+
+            if (_hBig == IntPtr.Zero)
+                _hBig = LoadImage(IntPtr.Zero, icoPath, 1, 256, 256, 0x0010);
+            if (_hSmall == IntPtr.Zero)
+                _hSmall = LoadImage(IntPtr.Zero, icoPath, 1, 16, 16, 0x0010);
+
+            UIntPtr res;
+            if (_hBig != IntPtr.Zero)
+                SendMessageTimeout(hwnd, 0x0080, (IntPtr)1, _hBig, 0x0002, 500, out res);
+            if (_hSmall != IntPtr.Zero)
+                SendMessageTimeout(hwnd, 0x0080, (IntPtr)0, _hSmall, 0x0002, 500, out res);
+
+            try {
+                Guid iid = new Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");
+                object storeObj;
+                if (SHGetPropertyStoreForWindow(hwnd, ref iid, out storeObj) == 0 && storeObj != null) {
+                    IPropertyStore store = (IPropertyStore)storeObj;
+                    try {
+                        Guid aum = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
+                        SetPropString(store, aum, 5, appId);
+                        SetPropString(store, aum, 3, icoPath + ",0");
+                        SetPropString(store, aum, 4, displayName);
+                        store.Commit();
+                    }
+                    finally { Marshal.ReleaseComObject(store); }
+                }
+            } catch { }
+            return (_hBig != IntPtr.Zero || _hSmall != IntPtr.Zero);
+        }
+
+        public static bool SetShortcutAppId(string lnkPath, string appId) {
+            if (string.IsNullOrEmpty(lnkPath) || !File.Exists(lnkPath)) return false;
+            Guid iid = new Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");
+            object storeObj;
+            int hr = SHGetPropertyStoreFromParsingName(lnkPath, IntPtr.Zero, 2, ref iid, out storeObj);
+            if (hr != 0 || storeObj == null) return false;
+            IPropertyStore store = (IPropertyStore)storeObj;
+            try {
+                Guid aum = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
+                SetPropString(store, aum, 5, appId);
+                store.Commit();
+                return true;
+            }
+            finally { Marshal.ReleaseComObject(store); }
+        }
+    }
+}
+'@
+
+function Set-ConsoleTaskbarIcon {
+    try { $Host.UI.RawUI.WindowTitle = "Fallout: London Standalone Installer" } catch {}
+    $ico = Join-Path $AssetsDir "Fallout4_london_icon.ico"
+    if (-not (Test-Path $ico)) { return }
+    try {
+        if (-not ("FolonInstaller.TaskbarHelper" -as [type])) {
+            Add-Type -TypeDefinition $TaskbarHelperSource -Language CSharp
+        }
+        $null = [FolonInstaller.TaskbarHelper]::SetConsoleTaskbarIcon($ico, "Fallout.London.Installer", "Fallout: London Installer")
+    } catch { }
+}
+
 # Official Steam App 377160 pre-Next-Gen (1.10.163.0) Depot -> Manifest table (English Base + 6 DLCs)
 $DowngradeManifests = @(
     @{ App = 377160; Depot = 377161; Manifest = "7497069378349273908"; Name = "Base Content A" },
@@ -932,30 +1060,44 @@ function Register-SteamNonSteamShortcut([string]$SteamRoot, [string]$DestRoot, [
     return $appId
 }
 
-function New-DesktopShortcut([string]$DestRoot) {
-    $desktop = [Environment]::GetFolderPath("Desktop")
-    $lnkPath = Join-Path $desktop "Fallout London.lnk"
+function New-DesktopShortcut([string]$DestRoot, [string]$OverrideShellRoot = "") {
+    if (-not ("FolonInstaller.TaskbarHelper" -as [type])) {
+        Add-Type -TypeDefinition $TaskbarHelperSource -Language CSharp
+    }
+    $desktop = if ($OverrideShellRoot) { Join-Path $OverrideShellRoot "Desktop" } else { [Environment]::GetFolderPath("Desktop") }
+    $startMenu = if ($OverrideShellRoot) { Join-Path $OverrideShellRoot "StartMenuPrograms" } else { [Environment]::GetFolderPath("Programs") }
+    New-Item -ItemType Directory -Force -Path $desktop | Out-Null
+    New-Item -ItemType Directory -Force -Path $startMenu | Out-Null
+    New-Item -ItemType Directory -Force -Path $DestRoot | Out-Null
+
+    $exePath = Join-Path $DestRoot "LaunchFalloutLondon.exe"
+    $icoPath = (Join-Path $DestRoot "Fallout4_london_icon.ico") + ",0"
     $wsh = New-Object -ComObject WScript.Shell
-    $sc = $wsh.CreateShortcut($lnkPath)
-    $sc.TargetPath = Join-Path $DestRoot "LaunchFalloutLondon.exe"
-    $sc.WorkingDirectory = $DestRoot
-    $sc.IconLocation = (Join-Path $DestRoot "Fallout4_london_icon.ico") + ",0"
-    $sc.Description = "Launch Fallout: London (Isolated 1.10.163.0 + F4SE)"
-    $sc.Save()
-    Write-Host ("Created Desktop shortcut: {0}" -f $lnkPath) -ForegroundColor Green
+
+    foreach ($lnkPath in @((Join-Path $desktop "Fallout London.lnk"), (Join-Path $startMenu "Fallout London.lnk"))) {
+        $sc = $wsh.CreateShortcut($lnkPath)
+        $sc.TargetPath = $exePath
+        $sc.WorkingDirectory = $DestRoot
+        $sc.IconLocation = $icoPath
+        $sc.Description = "Launch Fallout: London (Isolated 1.10.163.0 + F4SE)"
+        $sc.Save()
+        $null = [FolonInstaller.TaskbarHelper]::SetShortcutAppId($lnkPath, "Fallout.London.Game")
+    }
+    Write-Host ("Created Desktop & Start Menu shortcuts: Fallout London.lnk") -ForegroundColor Green
 
     $restoreLnk = Join-Path $DestRoot "Restore Steam FO4 Profile.lnk"
     $rc = $wsh.CreateShortcut($restoreLnk)
-    $rc.TargetPath = Join-Path $DestRoot "LaunchFalloutLondon.exe"
+    $rc.TargetPath = $exePath
     $rc.Arguments = "--restore-steam"
     $rc.WorkingDirectory = $DestRoot
-    $rc.IconLocation = (Join-Path $DestRoot "Fallout4_london_icon.ico") + ",0"
+    $rc.IconLocation = $icoPath
     $rc.Description = "Restore Documents\My Games\Fallout4 back to Steam Creation Club after an unclean exit"
     $rc.Save()
     Write-Host ("Created recovery shortcut: {0}" -f $restoreLnk) -ForegroundColor Green
 }
 
 # ==================== MAIN ====================
+Set-ConsoleTaskbarIcon
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host "   Fallout: London Standalone Installer (for Steam FO4)   " -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
@@ -1043,7 +1185,8 @@ if ($DryRun) {
     if ($TestProfileRoot) {
         $mockGame = Join-Path $TestProfileRoot "Game"
         Install-OverlayAndProfiles -DestRoot $mockGame -IncludeBugfixes (-not $SkipBugfixPatch)
-        Write-Host ("Dry-run overlay & profile test completed in: {0}" -f $TestProfileRoot) -ForegroundColor Green
+        New-DesktopShortcut -DestRoot $mockGame -OverrideShellRoot $TestProfileRoot
+        Write-Host ("Dry-run overlay, profile & shortcut test completed in: {0}" -f $TestProfileRoot) -ForegroundColor Green
     }
     Write-Host "Dry-run completed cleanly with zero changes to live Steam/game folders." -ForegroundColor Green
     return
