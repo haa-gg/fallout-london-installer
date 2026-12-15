@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Standalone CLI installer for Fallout: London alongside an existing Steam/CC Fallout 4 install.
 #>
@@ -13,8 +13,11 @@ param(
     [switch]$SkipBugfixPatch,
     [switch]$ForceConfig,
     [switch]$DryRun,
+    [switch]$NonInteractive,
+    [string]$TestSteamRoot,
     [string]$TestSteamUserDataDir,
-    [string]$TestProfileRoot
+    [string]$TestProfileRoot,
+    [string]$TestShellRoot
 )
 
 $ErrorActionPreference = "Stop"
@@ -192,15 +195,48 @@ function Format-GB($Bytes) {
     return "{0:N2} GB" -f ($Bytes / 1GB)
 }
 
+function Remove-ReadOnlyAttribute([string]$Path) {
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        $item = Get-Item -LiteralPath $Path -Force
+        if ($item.Attributes -band [System.IO.FileAttributes]::ReadOnly) {
+            $item.Attributes = $item.Attributes -bxor [System.IO.FileAttributes]::ReadOnly
+        }
+    }
+}
+
+function Copy-FileForce([string]$Source, [string]$Destination) {
+    $parent = Split-Path -Parent $Destination
+    if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    Remove-ReadOnlyAttribute $Destination
+    [System.IO.File]::Copy($Source, $Destination, $true)
+    Remove-ReadOnlyAttribute $Destination
+}
+
+function Remove-FileForce([string]$Path) {
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        Remove-ReadOnlyAttribute $Path
+        Remove-Item -LiteralPath $Path -Force
+    }
+}
+
 function Get-SteamInstallPath {
+    if ($TestSteamRoot) {
+        $dir = ($TestSteamRoot -replace '/', '\').TrimEnd('\')
+        if ($dir -and (Test-Path -LiteralPath (Join-Path $dir "steam.exe") -PathType Leaf)) {
+            return $dir
+        }
+        return $null
+    }
     $candidates = @()
     foreach ($regPath in @(
         "HKCU:\Software\Valve\Steam",
         "HKLM:\SOFTWARE\WOW6432Node\Valve\Steam",
         "HKLM:\SOFTWARE\Valve\Steam"
     )) {
-        if (Test-Path $regPath) {
-            $props = Get-ItemProperty $regPath -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $regPath) {
+            $props = Get-ItemProperty -LiteralPath $regPath -ErrorAction SilentlyContinue
             if ($props.SteamPath)   { $candidates += ($props.SteamPath -replace '/', '\') }
             if ($props.InstallPath) { $candidates += ($props.InstallPath -replace '/', '\') }
         }
@@ -210,7 +246,7 @@ function Get-SteamInstallPath {
         "C:\Program Files\Steam"
     )
     foreach ($dir in ($candidates | Select-Object -Unique)) {
-        if ($dir -and (Test-Path (Join-Path $dir "steam.exe"))) {
+        if ($dir -and (Test-Path -LiteralPath (Join-Path $dir "steam.exe") -PathType Leaf)) {
             return $dir.TrimEnd('\')
         }
     }
@@ -222,10 +258,10 @@ function Find-SteamFallout4([string]$SteamRoot) {
     if ($SteamRoot) {
         $libs.Add($SteamRoot)
         $libVdf = Join-Path $SteamRoot "steamapps\libraryfolders.vdf"
-        if (Test-Path $libVdf) {
-            $raw = Get-Content -Raw -Path $libVdf -Encoding UTF8
-            $matches = [regex]::Matches($raw, '"path"\s+"([^"]+)"')
-            foreach ($m in $matches) {
+        if (Test-Path -LiteralPath $libVdf -PathType Leaf) {
+            $raw = Get-Content -Raw -LiteralPath $libVdf -Encoding UTF8
+            $vdfMatches = [regex]::Matches($raw, '"path"\s+"([^"]+)"')
+            foreach ($m in $vdfMatches) {
                 $p = ($m.Groups[1].Value -replace '\\\\', '\').TrimEnd('\')
                 if ($p -and -not $libs.Contains($p)) {
                     $libs.Add($p)
@@ -236,18 +272,18 @@ function Find-SteamFallout4([string]$SteamRoot) {
 
     foreach ($lib in $libs) {
         $acf = Join-Path $lib "steamapps\appmanifest_377160.acf"
-        if (Test-Path $acf) {
-            $acfRaw = Get-Content -Raw -Path $acf -Encoding UTF8
+        if (Test-Path -LiteralPath $acf -PathType Leaf) {
+            $acfRaw = Get-Content -Raw -LiteralPath $acf -Encoding UTF8
             $m = [regex]::Match($acfRaw, '"installdir"\s+"([^"]+)"')
             if ($m.Success) {
                 $dir = Join-Path $lib ("steamapps\common\" + $m.Groups[1].Value)
-                if (Test-Path (Join-Path $dir "Fallout4.exe")) {
+                if (Test-Path -LiteralPath (Join-Path $dir "Fallout4.exe") -PathType Leaf) {
                     return $dir
                 }
             }
         }
         $direct = Join-Path $lib "steamapps\common\Fallout 4"
-        if (Test-Path (Join-Path $direct "Fallout4.exe")) {
+        if (Test-Path -LiteralPath (Join-Path $direct "Fallout4.exe") -PathType Leaf) {
             return $direct
         }
     }
@@ -275,7 +311,7 @@ function Get-WhitelistFiles([string]$SourceRoot) {
     }
 
     $dataDir = Join-Path $SourceRoot "Data"
-    if (-not (Test-Path $dataDir)) {
+    if (-not (Test-Path -LiteralPath $dataDir)) {
         throw "Data directory not found in: $SourceRoot"
     }
 
@@ -292,7 +328,7 @@ function Get-WhitelistFiles([string]$SourceRoot) {
     }
 
     $videoDir = Join-Path $dataDir "Video"
-    if (Test-Path $videoDir) {
+    if (Test-Path -LiteralPath $videoDir) {
         foreach ($fi in (Get-ChildItem -LiteralPath $videoDir -File -Filter "*.bk2")) {
             if ($fi.Name -imatch '^Ending_') { continue }
             $files.Add([PSCustomObject]@{ Source = $fi.FullName; Rel = ("Data\Video\" + $fi.Name); Length = $fi.Length })
@@ -300,7 +336,7 @@ function Get-WhitelistFiles([string]$SourceRoot) {
     }
 
     $stringsDir = Join-Path $dataDir "Strings"
-    if (Test-Path $stringsDir) {
+    if (Test-Path -LiteralPath $stringsDir) {
         foreach ($fi in (Get-ChildItem -LiteralPath $stringsDir -File)) {
             if ($fi.Name -imatch '^cc') { continue }
             if ($fi.Name -imatch '^(Fallout4|DLCRobot|DLCworkshop01|DLCworkshop02|DLCworkshop03|DLCCoast|DLCNukaWorld)_') {
@@ -337,7 +373,7 @@ function Copy-WhitelistFiles($Whitelist, [string]$DestRoot) {
         }
 
         if ($needCopy) {
-            [System.IO.File]::Copy($entry.Source, $dstPath, $true)
+            Copy-FileForce $entry.Source $dstPath
             [System.IO.File]::SetLastWriteTimeUtc($dstPath, $srcInfo.LastWriteTimeUtc)
             $copiedCount++
         } else {
@@ -434,19 +470,18 @@ function Invoke-DepotDowngrade([string]$DestRoot) {
         }
     }
 
-    $cccPath = Join-Path $DestRoot "Fallout4.ccc"
-    if (Test-Path $cccPath) { Remove-Item -Force $cccPath }
+    Remove-FileForce (Join-Path $DestRoot "Fallout4.ccc")
 
-    $ver = (Get-Item (Join-Path $DestRoot "Fallout4.exe")).VersionInfo.FileVersion
+    $ver = (Get-Item -LiteralPath (Join-Path $DestRoot "Fallout4.exe")).VersionInfo.FileVersion
     Write-Host ("Downgraded Fallout4.exe version: {0}" -f $ver) -ForegroundColor Green
 }
 
 function Resolve-FolonPayloadRoot([string]$Path) {
-    if (Test-Path (Join-Path $Path "Data\LondonWorldSpace.esm")) {
+    if (Test-Path -LiteralPath (Join-Path $Path "Data\LondonWorldSpace.esm") -PathType Leaf) {
         return $Path
     }
     $nested = Join-Path $Path "Fallout London"
-    if (Test-Path (Join-Path $nested "Data\LondonWorldSpace.esm")) {
+    if (Test-Path -LiteralPath (Join-Path $nested "Data\LondonWorldSpace.esm") -PathType Leaf) {
         return $nested
     }
     return $null
@@ -471,9 +506,11 @@ function Merge-FolonFolder([string]$FolonRoot, [string]$DestRoot, [bool]$MoveFil
         if (Test-Path -LiteralPath $src -PathType Leaf) {
             $dst = Join-Path $DestRoot $name
             if ($canMove) {
+                Remove-FileForce $dst
                 Move-Item -LiteralPath $src -Destination $dst -Force
+                Remove-ReadOnlyAttribute $dst
             } else {
-                [System.IO.File]::Copy($src, $dst, $true)
+                Copy-FileForce $src $dst
             }
         }
     }
@@ -485,15 +522,15 @@ function Merge-FolonFolder([string]$FolonRoot, [string]$DestRoot, [bool]$MoveFil
         Write-Host ("Merging Fallout: London '{0}' into destination..." -f $sub) -ForegroundColor Cyan
         if ($canMove) {
             # robocopy /MOVE on same volume transfers cleanly while merging directories
-            & robocopy $srcSub $dstSub /E /MOVE /R:2 /W:2 /NFL /NDL /NJH /NJS /NP | Out-Null
+            & robocopy $srcSub $dstSub /E /MOVE /A-:R /R:2 /W:2 /NFL /NDL /NJH /NJS /NP | Out-Null
             if ($LASTEXITCODE -ge 8) { throw "robocopy /MOVE failed for $sub (exit $LASTEXITCODE)" }
         } else {
-            & robocopy $srcSub $dstSub /E /R:2 /W:2 /NFL /NDL /NJH /NJS /NP | Out-Null
+            & robocopy $srcSub $dstSub /E /A-:R /R:2 /W:2 /NFL /NDL /NJH /NJS /NP | Out-Null
             if ($LASTEXITCODE -ge 8) { throw "robocopy failed for $sub (exit $LASTEXITCODE)" }
         }
     }
 
-    if (-not (Test-Path (Join-Path $DestRoot "Data\LondonWorldSpace.esm"))) {
+    if (-not (Test-Path -LiteralPath (Join-Path $DestRoot "Data\LondonWorldSpace.esm") -PathType Leaf)) {
         throw "Merge failed: Data\LondonWorldSpace.esm missing in $DestRoot"
     }
 }
@@ -658,28 +695,27 @@ function Install-OverlayAndProfiles([string]$DestRoot, [bool]$IncludeBugfixes = 
     New-Item -ItemType Directory -Force -Path $f4sePlugins | Out-Null
 
     if ($IncludeBugfixes) {
-        Copy-Item (Join-Path $PayloadDir "FixCanResumeStack.dll") (Join-Path $f4sePlugins "FixCanResumeStack.dll") -Force
-        Copy-Item (Join-Path $PayloadDir "HangRescue.dll") (Join-Path $f4sePlugins "HangRescue.dll") -Force
+        Copy-FileForce (Join-Path $PayloadDir "FixCanResumeStack.dll") (Join-Path $f4sePlugins "FixCanResumeStack.dll")
+        Copy-FileForce (Join-Path $PayloadDir "HangRescue.dll") (Join-Path $f4sePlugins "HangRescue.dll")
 
         $patchSrc = Join-Path $PayloadDir "bugfix_patch"
-        if (Test-Path (Join-Path $patchSrc "FOLON_QuestBugfixes.esp")) {
-            Copy-Item (Join-Path $patchSrc "FOLON_QuestBugfixes.esp") (Join-Path $DestRoot "Data\FOLON_QuestBugfixes.esp") -Force
+        if (Test-Path -LiteralPath (Join-Path $patchSrc "FOLON_QuestBugfixes.esp") -PathType Leaf) {
+            Copy-FileForce (Join-Path $patchSrc "FOLON_QuestBugfixes.esp") (Join-Path $DestRoot "Data\FOLON_QuestBugfixes.esp")
             $scriptsDst = Join-Path $DestRoot "Data\Scripts\FOLON_QuestBugfixes"
             $sourceDst  = Join-Path $DestRoot "Data\Scripts\Source\User\FOLON_QuestBugfixes"
             New-Item -ItemType Directory -Force -Path $scriptsDst | Out-Null
             New-Item -ItemType Directory -Force -Path $sourceDst  | Out-Null
-            Copy-Item (Join-Path $patchSrc "Scripts\FOLON_QuestBugfixes\BugfixMonitor.pex") (Join-Path $scriptsDst "BugfixMonitor.pex") -Force
-            Copy-Item (Join-Path $patchSrc "Scripts\Source\User\FOLON_QuestBugfixes\BugfixMonitor.psc") (Join-Path $sourceDst "BugfixMonitor.psc") -Force
+            Copy-FileForce (Join-Path $patchSrc "Scripts\FOLON_QuestBugfixes\BugfixMonitor.pex") (Join-Path $scriptsDst "BugfixMonitor.pex")
+            Copy-FileForce (Join-Path $patchSrc "Scripts\Source\User\FOLON_QuestBugfixes\BugfixMonitor.psc") (Join-Path $sourceDst "BugfixMonitor.psc")
         }
     }
-    Copy-Item (Join-Path $PayloadDir "ini\x-cell.toml") (Join-Path $f4sePlugins "x-cell.toml") -Force
-    Copy-Item (Join-Path $PayloadDir "ini\HighFPSPhysicsFix.ini") (Join-Path $f4sePlugins "HighFPSPhysicsFix.ini") -Force
-    Copy-Item (Join-Path $PayloadDir "LaunchFalloutLondon.exe") (Join-Path $DestRoot "LaunchFalloutLondon.exe") -Force
-    Copy-Item (Join-Path $AssetsDir  "Fallout4_london_icon.ico") (Join-Path $DestRoot "Fallout4_london_icon.ico") -Force
+    Copy-FileForce (Join-Path $PayloadDir "ini\x-cell.toml") (Join-Path $f4sePlugins "x-cell.toml")
+    Copy-FileForce (Join-Path $PayloadDir "ini\HighFPSPhysicsFix.ini") (Join-Path $f4sePlugins "HighFPSPhysicsFix.ini")
+    Copy-FileForce (Join-Path $PayloadDir "LaunchFalloutLondon.exe") (Join-Path $DestRoot "LaunchFalloutLondon.exe")
+    Copy-FileForce (Join-Path $AssetsDir  "Fallout4_london_icon.ico") (Join-Path $DestRoot "Fallout4_london_icon.ico")
 
-    Set-Content -Path (Join-Path $DestRoot "steam_appid.txt") -Value "377160" -Encoding ASCII -NoNewline
-    $ccc = Join-Path $DestRoot "Fallout4.ccc"
-    if (Test-Path $ccc) { Remove-Item -Force $ccc }
+    [System.IO.File]::WriteAllText((Join-Path $DestRoot "steam_appid.txt"), "377160", [System.Text.Encoding]::ASCII)
+    Remove-FileForce (Join-Path $DestRoot "Fallout4.ccc")
 
     $myGamesBase = if ($TestProfileRoot) { Join-Path $TestProfileRoot "MyGames" } else { Join-Path ([Environment]::GetFolderPath("MyDocuments")) "My Games" }
     $localBase   = if ($TestProfileRoot) { Join-Path $TestProfileRoot "LocalApp" } else { $env:LOCALAPPDATA }
@@ -692,10 +728,10 @@ function Install-OverlayAndProfiles([string]$DestRoot, [bool]$IncludeBugfixes = 
     $docIni   = Join-Path $myGamesLondon "Fallout4.ini"
     $docPrefs = Join-Path $myGamesLondon "Fallout4Prefs.ini"
     if ($ForceConfig -or -not (Test-Path -LiteralPath $docIni)) {
-        Copy-Item (Join-Path $PayloadDir "ini\Fallout4.ini") $docIni -Force
+        Copy-FileForce (Join-Path $PayloadDir "ini\Fallout4.ini") $docIni
     }
     if ($ForceConfig -or -not (Test-Path -LiteralPath $docPrefs)) {
-        Copy-Item (Join-Path $PayloadDir "ini\Fallout4Prefs.ini") $docPrefs -Force
+        Copy-FileForce (Join-Path $PayloadDir "ini\Fallout4Prefs.ini") $docPrefs
     }
 
     $hostInfo = Get-HostDisplayAndCpu
@@ -703,7 +739,7 @@ function Install-OverlayAndProfiles([string]$DestRoot, [bool]$IncludeBugfixes = 
     Update-HardwarePrefs -PrefsPath (Join-Path $DestRoot "Fallout4\Fallout4Prefs.ini") -HostInfo $hostInfo
 
     $pluginsContent = "# This file is used by Fallout4 to keep track of your downloaded content.`r`n# Please do not modify this file.`r`n*LondonWorldSpace.esm`r`n*LondonWorldSpace-DLCBlock.esp`r`n"
-    if ($IncludeBugfixes -and (Test-Path (Join-Path $DestRoot "Data\FOLON_QuestBugfixes.esp"))) {
+    if ($IncludeBugfixes -and (Test-Path -LiteralPath (Join-Path $DestRoot "Data\FOLON_QuestBugfixes.esp") -PathType Leaf)) {
         $pluginsContent += "*FOLON_QuestBugfixes.esp`r`n"
     }
     $dlcListContent = "DLCCoast.esm`r`nDLCNukaWorld.esm`r`nDLCRobot.esm`r`nDLCworkshop01.esm`r`nDLCworkshop02.esm`r`nDLCworkshop03.esm`r`nLondonWorldSpace.esm`r`n"
@@ -747,7 +783,7 @@ function Test-FolonInstallIntegrity([string]$DestRoot, [bool]$IncludeBugfixes = 
     if (Test-Path -LiteralPath (Join-Path $DestRoot "Fallout4.ccc")) {
         throw "Post-install verification failed: unexpected Fallout4.ccc found in isolated directory."
     }
-    $ver = (Get-Item (Join-Path $DestRoot "Fallout4.exe")).VersionInfo.FileVersion
+    $ver = (Get-Item -LiteralPath (Join-Path $DestRoot "Fallout4.exe")).VersionInfo.FileVersion
     if ($ver -notlike "1.10.163*") {
         Write-Warning ("Expected Fallout4.exe 1.10.163.0, found '{0}'." -f $ver)
     } else {
@@ -983,13 +1019,13 @@ function Register-SteamNonSteamShortcut([string]$SteamRoot, [string]$DestRoot, [
 
     $userDirs = New-Object System.Collections.Generic.List[System.IO.DirectoryInfo]
     if ($OverrideUserDataDir) {
-        if (Test-Path $OverrideUserDataDir) {
-            $userDirs.Add((Get-Item $OverrideUserDataDir))
+        if (Test-Path -LiteralPath $OverrideUserDataDir) {
+            $userDirs.Add((Get-Item -LiteralPath $OverrideUserDataDir))
         }
     }
     elseif ($SteamRoot) {
         $userdata = Join-Path $SteamRoot "userdata"
-        if (Test-Path $userdata) {
+        if (Test-Path -LiteralPath $userdata) {
             foreach ($d in (Get-ChildItem -LiteralPath $userdata -Directory)) {
                 if ($d.Name -match '^\d+$' -and $d.Name -ne "0") {
                     $userDirs.Add($d)
@@ -1005,7 +1041,7 @@ function Register-SteamNonSteamShortcut([string]$SteamRoot, [string]$DestRoot, [
 
     $targetUserDir = $userDirs | Sort-Object {
         $s = Join-Path $_.FullName "config\shortcuts.vdf"
-        if (Test-Path $s) { (Get-Item $s).LastWriteTimeUtc } else { $_.LastWriteTimeUtc }
+        if (Test-Path -LiteralPath $s -PathType Leaf) { (Get-Item -LiteralPath $s).LastWriteTimeUtc } else { $_.LastWriteTimeUtc }
     } -Descending | Select-Object -First 1
 
     $configDir = Join-Path $targetUserDir.FullName "config"
@@ -1015,12 +1051,12 @@ function Register-SteamNonSteamShortcut([string]$SteamRoot, [string]$DestRoot, [
     New-Item -ItemType Directory -Force -Path $gridDir | Out-Null
 
     $didShutdownSteam = $false
-    if (-not $OverrideUserDataDir -and $SteamRoot) {
+    if (-not $OverrideUserDataDir -and -not $TestSteamRoot -and $SteamRoot) {
         $steamProc = Get-Process -Name "steam" -ErrorAction SilentlyContinue
         if ($steamProc) {
             Write-Host "Steam is running; closing Steam temporarily so it doesn't overwrite shortcuts.vdf on exit..." -ForegroundColor Yellow
             $steamExe = Join-Path $SteamRoot "steam.exe"
-            if (Test-Path $steamExe) {
+            if (Test-Path -LiteralPath $steamExe -PathType Leaf) {
                 & $steamExe -shutdown
                 for ($w = 0; $w -lt 30; $w++) {
                     if (-not (Get-Process -Name "steam" -ErrorAction SilentlyContinue)) {
@@ -1036,20 +1072,20 @@ function Register-SteamNonSteamShortcut([string]$SteamRoot, [string]$DestRoot, [
         }
     }
 
-    if (Test-Path $vdfPath) {
+    if (Test-Path -LiteralPath $vdfPath -PathType Leaf) {
         $bak = "{0}.bak.{1}" -f $vdfPath, (Get-Date -Format "yyyyMMddHHmmss")
-        Copy-Item -LiteralPath $vdfPath -Destination $bak -Force
+        Copy-FileForce $vdfPath $bak
     }
 
     $exePath  = Join-Path $DestRoot "LaunchFalloutLondon.exe"
     $iconPath = Join-Path $DestRoot "Fallout4_london_icon.ico"
     $appId = [FolonInstaller.SteamShortcuts]::UpsertShortcut($vdfPath, "Fallout: London", $exePath, $DestRoot, $iconPath)
 
-    Copy-Item (Join-Path $AssetsDir "steam_grid_portrait.png") (Join-Path $gridDir ("{0}p.png" -f $appId)) -Force
-    Copy-Item (Join-Path $AssetsDir "steam_grid_wide.png")     (Join-Path $gridDir ("{0}.png" -f $appId)) -Force
-    Copy-Item (Join-Path $AssetsDir "steam_grid_hero.png")     (Join-Path $gridDir ("{0}_hero.png" -f $appId)) -Force
-    Copy-Item (Join-Path $AssetsDir "Fallout4_london_icon.png") (Join-Path $gridDir ("{0}_logo.png" -f $appId)) -Force
-    Copy-Item (Join-Path $AssetsDir "Fallout4_london_icon.png") (Join-Path $gridDir ("{0}_icon.png" -f $appId)) -Force
+    Copy-FileForce (Join-Path $AssetsDir "steam_grid_portrait.png") (Join-Path $gridDir ("{0}p.png" -f $appId))
+    Copy-FileForce (Join-Path $AssetsDir "steam_grid_wide.png")     (Join-Path $gridDir ("{0}.png" -f $appId))
+    Copy-FileForce (Join-Path $AssetsDir "steam_grid_hero.png")     (Join-Path $gridDir ("{0}_hero.png" -f $appId))
+    Copy-FileForce (Join-Path $AssetsDir "Fallout4_london_icon.png") (Join-Path $gridDir ("{0}_logo.png" -f $appId))
+    Copy-FileForce (Join-Path $AssetsDir "Fallout4_london_icon.png") (Join-Path $gridDir ("{0}_icon.png" -f $appId))
 
     Write-Host ("Registered 'Fallout: London' in Steam (userdata\{0}, AppID {1}) with custom top-hat artwork." -f $targetUserDir.Name, $appId) -ForegroundColor Green
     if ($didShutdownSteam) {
@@ -1107,26 +1143,32 @@ $SteamRoot = Get-SteamInstallPath
 if (-not $SteamGameDir) {
     $SteamGameDir = Find-SteamFallout4 $SteamRoot
 }
-if (-not $SteamGameDir -or -not (Test-Path (Join-Path $SteamGameDir "Fallout4.exe"))) {
+if (-not $SteamGameDir -or -not (Test-Path -LiteralPath (Join-Path $SteamGameDir "Fallout4.exe") -PathType Leaf)) {
+    if ($NonInteractive) {
+        throw "Could not auto-detect Fallout 4 and -NonInteractive was specified."
+    }
     $SteamGameDir = (Read-Host "Could not auto-detect Fallout 4. Enter path to your Steam Fallout 4 folder").Trim().Trim('"')
 }
-if (-not (Test-Path (Join-Path $SteamGameDir "Fallout4.exe"))) {
+if (-not (Test-Path -LiteralPath (Join-Path $SteamGameDir "Fallout4.exe") -PathType Leaf)) {
     throw "Fallout4.exe not found in: $SteamGameDir"
 }
 
-$exeVer = (Get-Item (Join-Path $SteamGameDir "Fallout4.exe")).VersionInfo.FileVersion
+$exeVer = (Get-Item -LiteralPath (Join-Path $SteamGameDir "Fallout4.exe")).VersionInfo.FileVersion
 Write-Host ("Steam root     : {0}" -f $SteamRoot)
 Write-Host ("Fallout 4 path : {0}" -f $SteamGameDir)
 Write-Host ("Current exe ver: {0}" -f $exeVer)
 
 $missingEsms = @()
 foreach ($esm in $RequiredEsms) {
-    if (-not (Test-Path (Join-Path $SteamGameDir ("Data\" + $esm)))) {
+    if (-not (Test-Path -LiteralPath (Join-Path $SteamGameDir ("Data\" + $esm)) -PathType Leaf)) {
         $missingEsms += $esm
     }
 }
 if ($missingEsms.Count -gt 0) {
     Write-Warning ("Missing required DLC/Base ESM files in Data\: {0}" -f ($missingEsms -join ", "))
+    if ($NonInteractive) {
+        throw ("Missing required DLC/Base ESM files in Data\: {0}" -f ($missingEsms -join ", "))
+    }
     if (-not $DryRun) {
         $cont = Read-Host "Fallout: London requires Fallout 4 + all 6 DLCs. Continue anyway? [y/N]"
         if ($cont -notmatch '^[Yy]') { return }
@@ -1135,7 +1177,7 @@ if ($missingEsms.Count -gt 0) {
     Write-Host "Verified Base + all 6 official DLCs." -ForegroundColor Green
 }
 
-$null = Test-VcRedistX64 -PromptInstall:(-not $DryRun)
+$null = Test-VcRedistX64 -PromptInstall:(-not $DryRun -and -not $NonInteractive)
 
 Write-Section "2. Scanning Clean Base + DLC Files & Estimating Space"
 $Whitelist = Get-WhitelistFiles $SteamGameDir
@@ -1149,7 +1191,7 @@ Write-Host ("Total install size: ~{0} (recommended free space: >= 75 GB)" -f (Fo
 if (-not $TargetDir) {
     $driveRoot = [System.IO.Path]::GetPathRoot($SteamGameDir)
     $defaultTarget = Join-Path $driveRoot "Fallout London"
-    if ($DryRun) {
+    if ($DryRun -or $NonInteractive) {
         $TargetDir = $defaultTarget
     } else {
         $inputTarget = (Read-Host ("Install Fallout: London to directory [default: {0}]" -f $defaultTarget)).Trim().Trim('"')
@@ -1167,7 +1209,7 @@ $driveLetter = [System.IO.Path]::GetPathRoot($TargetDir).Substring(0, 1)
 $psDrive = Get-PSDrive -Name $driveLetter -ErrorAction SilentlyContinue
 if ($psDrive) {
     Write-Host ("Target drive ({0}:) free space: {1}" -f $driveLetter, (Format-GB $psDrive.Free))
-    if ($psDrive.Free -lt ($EstimatedTotal + 3GB) -and -not $DryRun) {
+    if ($psDrive.Free -lt ($EstimatedTotal + 3GB) -and -not $DryRun -and -not $NonInteractive) {
         $contSpace = Read-Host "Free space looks tight for a ~70 GB install. Continue anyway? [y/N]"
         if ($contSpace -notmatch '^[Yy]') { return }
     }
@@ -1211,7 +1253,7 @@ if (-not $SkipGogDownload) {
 
 Write-Section "6. Applying Fixes, Tuned Configs & Launcher"
 $includeBugfixes = -not $SkipBugfixPatch
-if ($includeBugfixes) {
+if ($includeBugfixes -and -not $NonInteractive) {
     Write-Host ""
     Write-Host "Optional Community Bugfix Pack includes:" -ForegroundColor Yellow
     Write-Host "  - FixCanResumeStack.dll  : Fixes 60-second save/quicksave freeze"
@@ -1226,7 +1268,7 @@ Test-FolonInstallIntegrity -DestRoot $TargetDir -IncludeBugfixes $includeBugfixe
 if (-not $SkipSteamShortcut) {
     Write-Section "7. Registering Non-Steam Game & Custom Artwork"
     $null = Register-SteamNonSteamShortcut -SteamRoot $SteamRoot -DestRoot $TargetDir -OverrideUserDataDir $TestSteamUserDataDir
-    New-DesktopShortcut -DestRoot $TargetDir
+    New-DesktopShortcut -DestRoot $TargetDir -OverrideShellRoot $TestShellRoot
 }
 
 Write-Host ""
@@ -1234,6 +1276,6 @@ Write-Host "==========================================================" -Foregro
 Write-Host " Fallout: London installation complete!" -ForegroundColor Green
 Write-Host (" Game folder : {0}" -f $TargetDir)
 Write-Host " Restart Steam once so 'Fallout: London' and its custom artwork appear in your Library."
-Write-Host " Launch 'Fallout: London' via Steam or the Desktop shortcut — your Steam CC saves stay untouched."
+Write-Host " Launch 'Fallout: London' via Steam or the Desktop shortcut - your Steam CC saves stay untouched."
 Write-Host "==========================================================" -ForegroundColor Green
 

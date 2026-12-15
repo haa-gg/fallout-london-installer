@@ -8,3 +8,5 @@ dist/
 Thumbs.db
 desktop.ini
 *.log
+tests/sandbox/out/
+tests/sandbox/*.wsb
