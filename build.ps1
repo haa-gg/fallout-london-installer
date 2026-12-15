@@ -31,7 +31,7 @@ if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
 if (Test-Path $zipPath)  { Remove-Item $zipPath -Force }
 New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
-foreach ($f in @("Install_Fallout_London.bat", "Install_Fallout_London.ps1", "README.txt", "README.md")) {
+foreach ($f in @("Install_Fallout_London.bat", "Install_Fallout_London.ps1", "README.txt", "README.md", "LICENSE")) {
     $p = Join-Path $Root $f
     if (Test-Path $p) { Copy-Item $p $stageDir -Force }
 }
