@@ -47,7 +47,7 @@ A self-contained **Windows & Linux / Steam Deck (SteamOS)** installer that lets 
 
 ## Requirements
 
-- **Windows 10 / 11** (built-in PowerShell 5.1 & .NET Framework 4.x — installer checks and offers to install VC++ 2015–2022 x64 if missing), **OR** **Linux / Steam Deck (SteamOS)** (uses pre-installed `python3` stdlib — no `pip` or root `pacman` changes required; detects native, SD-card `/run/media/`, and Flatpak Steam).
+- **Windows 10 / 11** (built-in PowerShell 5.1 & .NET Framework 4.x — installer checks and offers to install VC++ 2015–2022 x64 if missing), **OR** **Linux / Steam Deck (SteamOS)** (uses pre-installed `python3` stdlib on SteamOS/Ubuntu — no `pip` or root `pacman` changes required; minimal Arch installs need `sudo pacman -S python`). Detects native, SD-card `/run/media/`, and Flatpak Steam.
 - **Steam** copy of *Fallout 4* with **all 6 official DLCs** (*Automatron*, *Wasteland Workshop*, *Far Harbor*, *Contraptions Workshop*, *Vault-Tec Workshop*, *Nuka-World*).
 - Free **GOG** account with [Fallout: London](https://www.gog.com/en/game/fallout_london) claimed in your library (unless supplying an offline installer or already-downloaded folder).
 - `>= 75 GB` free disk space on your chosen destination drive.
@@ -71,8 +71,9 @@ A self-contained **Windows & Linux / Steam Deck (SteamOS)** installer that lets 
    ```bash
    bash Install_Fallout_London_Linux.sh
    ```
-3. The script copies clean Base + DLC files case-insensitively, downloads Linux `DepotDownloader` + `gogdl`, registers `"Fallout: London"` (`f4se_loader.exe -forcesteamloader` with `WINEDLLOVERRIDES="WinHTTP=n,b;xaudio2_7=n,b"`) in `shortcuts.vdf`, sets **Proton Experimental** in `config.vdf`, sets `1280x800` borderless on Steam Deck, disables `Buffout4` `MemoryManager` if present for Proton stability, and pre-populates an **isolated Non-Steam Proton prefix** (`compatdata/<AppID>/pfx/`) so your `377160` Fallout 4 prefix is never touched.
-4. Restart Steam (or switch back to **Gaming Mode** on Steam Deck) and launch **Fallout: London**.
+3. The script copies clean Base + DLC files case-insensitively (handling split-case `Data/` + `data/` directories on `ext4`), downloads Linux `DepotDownloader` + `gogdl`, registers `"Fallout: London"` (`f4se_loader.exe -forcesteamloader` with `WINEDLLOVERRIDES="WinHTTP=n,b;xaudio2_7=n,b"`) in `shortcuts.vdf`, sets **Proton Experimental** in `config.vdf`, sets `1280x800` borderless on Steam Deck, disables `Buffout4` `MemoryManager` if present for Proton stability, and pre-populates an **isolated Non-Steam Proton prefix** (`compatdata/<AppID>/pfx/`) so your `377160` Fallout 4 prefix is never touched.
+4. *(Flatpak Steam only)* If installing outside Flatpak's default paths, run the printed `flatpak override --user --filesystem="<TargetDir>" com.valvesoftware.Steam` command so Steam can launch it cleanly.
+5. Restart Steam (or switch back to **Gaming Mode** on Steam Deck) and launch **Fallout: London**.
 
 *(Optional flags: `--proton proton_9`, `--folon-source-dir ~/Games/FOLON`, `--skip-bugfix-patch`, `--dry-run`. Option `[3]` offline `.exe` extraction requires `innoextract` on Linux.)*
 
@@ -101,7 +102,7 @@ No. **Fallout: London** itself is free to claim on GOG with any free GOG account
 All logic lives in readable PowerShell ([Install_Fallout_London.ps1](Install_Fallout_London.ps1)), Python ([install_fallout_london.py](install_fallout_london.py)), and C# ([payload/LaunchFalloutLondon.cs](payload/LaunchFalloutLondon.cs)) — you can inspect every line and recompile `LaunchFalloutLondon.exe` + build the release zip yourself:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Version v1.1.0
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Version v1.1.1
 ```
 
 Run the automated verification suites:
@@ -109,6 +110,7 @@ Run the automated verification suites:
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-InstallerMatrix.ps1
 python .\tests\Test-LinuxInstaller.py
+bash .\tests\linux_wsl_e2e.sh
 ```
 
 SHA-256 checksums for each build are published in the corresponding [**GitHub Release**](https://github.com/haa-gg/fallout-london-installer/releases/latest) notes.
