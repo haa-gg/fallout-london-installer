@@ -108,34 +108,46 @@ def format_gb(num_bytes: int) -> str:
     return f"{num_bytes / (1024 ** 3):.2f} GB"
 
 
+def find_children_ci(parent: Path, name: str, want_dir: Optional[bool] = None) -> List[Path]:
+    """Find all child entries matching name case-insensitively on POSIX filesystems."""
+    if not parent.is_dir():
+        return []
+    matches: List[Path] = []
+    target_low = name.lower()
+    try:
+        for entry in sorted(parent.iterdir(), key=lambda e: e.name):
+            if entry.name.lower() == target_low:
+                if want_dir is None or (entry.is_dir() if want_dir else entry.is_file()):
+                    matches.append(entry)
+    except OSError:
+        return []
+    return matches
+
+
 def find_child_ci(parent: Path, name: str, want_dir: Optional[bool] = None) -> Optional[Path]:
-    """Find a child entry case-insensitively on POSIX filesystems."""
+    """Find first child entry matching name case-insensitively (preferring exact case)."""
     if not parent.is_dir():
         return None
     exact = parent / name
     if exact.exists():
         if want_dir is None or (exact.is_dir() if want_dir else exact.is_file()):
             return exact
-    target_low = name.lower()
-    try:
-        for entry in parent.iterdir():
-            if entry.name.lower() == target_low:
-                if want_dir is None or (entry.is_dir() if want_dir else entry.is_file()):
-                    return entry
-    except OSError:
-        return None
-    return None
+    matches = find_children_ci(parent, name, want_dir)
+    return matches[0] if matches else None
 
 
 def find_rel_ci(root: Path, rel_parts: List[str], want_dir: Optional[bool] = None) -> Optional[Path]:
-    cur = root
+    """Traverse relative path case-insensitively across split-case directories on POSIX."""
+    candidates: List[Path] = [root]
     for idx, part in enumerate(rel_parts):
         is_last = idx == len(rel_parts) - 1
-        nxt = find_child_ci(cur, part, want_dir if is_last else True)
-        if nxt is None:
+        nxt: List[Path] = []
+        for c in candidates:
+            nxt.extend(find_children_ci(c, part, want_dir if is_last else True))
+        if not nxt:
             return None
-        cur = nxt
-    return cur
+        candidates = nxt
+    return candidates[0]
 
 
 def make_writable(path: Path) -> None:
@@ -492,41 +504,48 @@ def find_steam_fallout4(steam_root: Optional[Path]) -> Optional[Path]:
 
 def get_whitelist_files(source_root: Path) -> List[Tuple[Path, str, int]]:
     entries: List[Tuple[Path, str, int]] = []
+    seen_rel = set()
+
+    def add_entry(src: Path, rel: str) -> None:
+        key = rel.lower()
+        if key not in seen_rel:
+            seen_rel.add(key)
+            entries.append((src, rel, src.stat().st_size))
+
     for item in source_root.iterdir():
         if item.is_file():
             canon = ROOT_WHITELIST.get(item.name.lower())
             if canon:
-                entries.append((item, canon, item.stat().st_size))
+                add_entry(item, canon)
 
-    data_dir = find_child_ci(source_root, "Data", want_dir=True)
-    if data_dir is None:
+    data_dirs = find_children_ci(source_root, "Data", want_dir=True)
+    if not data_dirs:
         raise FileNotFoundError(f"Data directory not found in: {source_root}")
 
-    for item in data_dir.iterdir():
-        if not item.is_file():
-            continue
-        low = item.name.lower()
-        if (
-            low.startswith("cc")
-            or low == "fallout4.ccc"
-            or low.startswith("dlcultrahighresolution")
-            or low == "fallout4 - texturespatch.ba2"
-        ):
-            continue
-        if BASE_DATA_RE.match(item.name) or DLC_DATA_RE.match(item.name):
-            entries.append((item, f"Data/{item.name}", item.stat().st_size))
+    for data_dir in data_dirs:
+        for item in data_dir.iterdir():
+            if not item.is_file():
+                continue
+            low = item.name.lower()
+            if (
+                low.startswith("cc")
+                or low == "fallout4.ccc"
+                or low.startswith("dlcultrahighresolution")
+                or low == "fallout4 - texturespatch.ba2"
+            ):
+                continue
+            if BASE_DATA_RE.match(item.name) or DLC_DATA_RE.match(item.name):
+                add_entry(item, f"Data/{item.name}")
 
-    video_dir = find_child_ci(data_dir, "Video", want_dir=True)
-    if video_dir is not None:
-        for item in video_dir.iterdir():
-            if item.is_file() and item.name.lower().endswith(".bk2") and not item.name.lower().startswith("ending_"):
-                entries.append((item, f"Data/Video/{item.name}", item.stat().st_size))
+        for video_dir in find_children_ci(data_dir, "Video", want_dir=True):
+            for item in video_dir.iterdir():
+                if item.is_file() and item.name.lower().endswith(".bk2") and not item.name.lower().startswith("ending_"):
+                    add_entry(item, f"Data/Video/{item.name}")
 
-    strings_dir = find_child_ci(data_dir, "Strings", want_dir=True)
-    if strings_dir is not None:
-        for item in strings_dir.iterdir():
-            if item.is_file() and not item.name.lower().startswith("cc") and STRINGS_RE.match(item.name):
-                entries.append((item, f"Data/Strings/{item.name}", item.stat().st_size))
+        for strings_dir in find_children_ci(data_dir, "Strings", want_dir=True):
+            for item in strings_dir.iterdir():
+                if item.is_file() and not item.name.lower().startswith("cc") and STRINGS_RE.match(item.name):
+                    add_entry(item, f"Data/Strings/{item.name}")
 
     return entries
 
@@ -707,12 +726,13 @@ def merge_folon_folder(folon_root: Path, dest_root: Path, move_files: bool) -> N
                     copy_file_force(item, dst)
 
     for canonical_sub in ("Data", "Fallout4"):
-        src_sub = find_child_ci(folon_root, canonical_sub, want_dir=True)
-        if src_sub is None:
+        src_subs = find_children_ci(folon_root, canonical_sub, want_dir=True)
+        if not src_subs:
             continue
         dst_sub = find_child_ci(dest_root, canonical_sub, want_dir=True) or (dest_root / canonical_sub)
         print(f"Merging Fallout: London '{canonical_sub}' into destination...")
-        merge_tree_ci(src_sub, dst_sub, do_move)
+        for src_sub in src_subs:
+            merge_tree_ci(src_sub, dst_sub, do_move)
 
     if find_rel_ci(dest_root, ["Data", "LondonWorldSpace.esm"], want_dir=False) is None:
         raise FileNotFoundError(f"Merge failed: Data/LondonWorldSpace.esm missing in {dest_root}")
@@ -1115,8 +1135,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"Fallout 4 path : {steam_game_dir}")
     print(f"Current exe ver: {read_pe_file_version(fo4_exe)}")
 
-    data_dir = find_child_ci(steam_game_dir, "Data", want_dir=True)
-    missing_esms = [e for e in REQUIRED_ESMS if data_dir is None or find_child_ci(data_dir, e, want_dir=False) is None]
+    data_dirs = find_children_ci(steam_game_dir, "Data", want_dir=True)
+    missing_esms = [
+        e for e in REQUIRED_ESMS
+        if not any(find_child_ci(dd, e, want_dir=False) is not None for dd in data_dirs)
+    ]
     if missing_esms:
         msg = f"Missing required DLC/Base ESM files in Data/: {', '.join(missing_esms)}"
         print(f"WARNING: {msg}")
