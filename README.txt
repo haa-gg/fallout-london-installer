@@ -25,8 +25,10 @@ What this does:
      - %LOCALAPPDATA%\Fallout4_SteamCC    <-> Fallout4_London
 
 How to run:
-- Double-click Install_Fallout_London.bat
+- Windows: Double-click Install_Fallout_London.bat
   (or run: powershell -NoProfile -ExecutionPolicy Bypass -File Install_Fallout_London.ps1)
+- Linux / Steam Deck (SteamOS Desktop Mode):
+  bash Install_Fallout_London_Linux.sh
 
 Requirements:
 - Steam copy of Fallout 4 + all 6 official DLCs (Automatron, Wasteland Workshop,

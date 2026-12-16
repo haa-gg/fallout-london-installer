@@ -4,7 +4,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "v1.0.4"
+    [string]$Version = "v1.1.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -31,7 +31,7 @@ if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
 if (Test-Path $zipPath)  { Remove-Item $zipPath -Force }
 New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
-foreach ($f in @("Install_Fallout_London.bat", "Install_Fallout_London.ps1", "README.txt", "README.md", "LICENSE")) {
+foreach ($f in @("Install_Fallout_London.bat", "Install_Fallout_London.ps1", "Install_Fallout_London_Linux.sh", "install_fallout_london.py", "README.txt", "README.md", "LICENSE")) {
     $p = Join-Path $Root $f
     if (Test-Path $p) { Copy-Item $p $stageDir -Force }
 }
@@ -41,6 +41,24 @@ Copy-Item (Join-Path $Root "payload") (Join-Path $stageDir "payload") -Recurse -
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $true)
 Remove-Item $stageDir -Recurse -Force
+
+# If Python 3 is available on the build machine, stamp Unix +x mode on Linux entry scripts inside the archive
+$py = Get-Command python -ErrorAction SilentlyContinue
+if ($py) {
+    & $py.Source -c "
+import zipfile
+zp = r'$zipPath'
+tmp = zp + '.tmp'
+with zipfile.ZipFile(zp, 'r') as zin, zipfile.ZipFile(tmp, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
+    for info in zin.infolist():
+        data = zin.read(info.filename)
+        if info.filename.endswith(('.sh', '.py')):
+            info.create_system = 3
+            info.external_attr = (0o100755 << 16)
+        zout.writestr(info, data)
+import os; os.replace(tmp, zp)
+"
+}
 
 $zipInfo = Get-Item $zipPath
 Write-Host ("Built release archive: {0} ({1:N2} MB)" -f $zipInfo.FullName, ($zipInfo.Length / 1MB)) -ForegroundColor Green

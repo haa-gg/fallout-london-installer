@@ -5,12 +5,12 @@
 # Fallout: London Standalone Installer (for Steam Next-Gen & Modded Fallout 4)
 
 [![Latest Release](https://img.shields.io/github/v/release/haa-gg/fallout-london-installer?label=Download%20Latest&color=2ea44f)](https://github.com/haa-gg/fallout-london-installer/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078d4)](#requirements)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Linux%20%2F%20Steam%20Deck-0078d4)](#requirements)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A self-contained Windows PowerShell installer that lets Steam *Fallout 4* owners — including heavily modded or **Creation Club Next-Gen (`1.10.980+`)** setups — install and play **Fallout: London** in a completely isolated second directory **without deleting or breaking your existing Steam Fallout 4 install, Creation Club items, or saves**.
+A self-contained **Windows & Linux / Steam Deck (SteamOS)** installer that lets Steam *Fallout 4* owners — including heavily modded or **Creation Club Next-Gen (`1.10.980+`)** setups — install and play **Fallout: London** in a completely isolated second directory **without deleting or breaking your existing Steam Fallout 4 install, Creation Club items, or saves**.
 
-> **Direct Download:** Grab the latest `FOLON_Installer-v*.zip` from [**GitHub Releases**](https://github.com/haa-gg/fallout-london-installer/releases/latest), extract it, and double-click `Install_Fallout_London.bat`.
+> **Direct Download:** Grab the latest `FOLON_Installer-v*.zip` from [**GitHub Releases**](https://github.com/haa-gg/fallout-london-installer/releases/latest), extract it, and run **`Install_Fallout_London.bat`** (Windows) or **`bash Install_Fallout_London_Linux.sh`** (Linux / Steam Deck Desktop Mode).
 
 ---
 
@@ -47,7 +47,7 @@ A self-contained Windows PowerShell installer that lets Steam *Fallout 4* owners
 
 ## Requirements
 
-- **Windows 10 / 11** (uses built-in PowerShell 5.1 & .NET Framework 4.x — no Python required; installer checks and offers to install Microsoft VC++ 2015–2022 x64 runtime if missing).
+- **Windows 10 / 11** (built-in PowerShell 5.1 & .NET Framework 4.x — installer checks and offers to install VC++ 2015–2022 x64 if missing), **OR** **Linux / Steam Deck (SteamOS)** (uses pre-installed `python3` stdlib — no `pip` or root `pacman` changes required; detects native, SD-card `/run/media/`, and Flatpak Steam).
 - **Steam** copy of *Fallout 4* with **all 6 official DLCs** (*Automatron*, *Wasteland Workshop*, *Far Harbor*, *Contraptions Workshop*, *Vault-Tec Workshop*, *Nuka-World*).
 - Free **GOG** account with [Fallout: London](https://www.gog.com/en/game/fallout_london) claimed in your library (unless supplying an offline installer or already-downloaded folder).
 - `>= 75 GB` free disk space on your chosen destination drive.
@@ -56,6 +56,7 @@ A self-contained Windows PowerShell installer that lets Steam *Fallout 4* owners
 
 ## Usage
 
+### Windows
 1. Download the latest `FOLON_Installer-v*.zip` from [**Releases**](https://github.com/haa-gg/fallout-london-installer/releases/latest) and extract it anywhere.
 2. Double-click **`Install_Fallout_London.bat`** (or run `Install_Fallout_London.ps1` in PowerShell).
 3. Follow the prompts (Steam login for the `1.10.163.0` downgrade manifests, then GOG OAuth code or offline folder).
@@ -63,6 +64,17 @@ A self-contained Windows PowerShell installer that lets Steam *Fallout 4* owners
 
 > [!NOTE]
 > If `LaunchFalloutLondon.exe` ever closes unexpectedly mid-crash, launch `Restore Steam FO4 Profile.lnk` (or run `LaunchFalloutLondon.exe --restore-steam`) to restore your Steam/CC `Documents\My Games\Fallout4` profile.
+
+### Linux & Steam Deck (SteamOS Desktop Mode)
+1. Extract the latest `FOLON_Installer-v*.zip` anywhere (for example `~/Downloads/FOLON_Installer`).
+2. Open **Konsole** / terminal in that folder and run:
+   ```bash
+   bash Install_Fallout_London_Linux.sh
+   ```
+3. The script copies clean Base + DLC files case-insensitively, downloads Linux `DepotDownloader` + `gogdl`, registers `"Fallout: London"` (`f4se_loader.exe -forcesteamloader` with `WINEDLLOVERRIDES="WinHTTP=n,b;xaudio2_7=n,b"`) in `shortcuts.vdf`, sets **Proton Experimental** in `config.vdf`, sets `1280x800` borderless on Steam Deck, disables `Buffout4` `MemoryManager` if present for Proton stability, and pre-populates an **isolated Non-Steam Proton prefix** (`compatdata/<AppID>/pfx/`) so your `377160` Fallout 4 prefix is never touched.
+4. Restart Steam (or switch back to **Gaming Mode** on Steam Deck) and launch **Fallout: London**.
+
+*(Optional flags: `--proton proton_9`, `--folon-source-dir ~/Games/FOLON`, `--skip-bugfix-patch`, `--dry-run`. Option `[3]` offline `.exe` extraction requires `innoextract` on Linux.)*
 
 ---
 
@@ -86,18 +98,17 @@ No. **Fallout: London** itself is free to claim on GOG with any free GOG account
 
 ## Verify Source & Building From Source
 
-All logic lives in readable PowerShell ([Install_Fallout_London.ps1](Install_Fallout_London.ps1)) and C# ([payload/LaunchFalloutLondon.cs](payload/LaunchFalloutLondon.cs)) — you can inspect every line and recompile `LaunchFalloutLondon.exe` yourself using the built-in .NET Framework compiler:
+All logic lives in readable PowerShell ([Install_Fallout_London.ps1](Install_Fallout_London.ps1)), Python ([install_fallout_london.py](install_fallout_london.py)), and C# ([payload/LaunchFalloutLondon.cs](payload/LaunchFalloutLondon.cs)) — you can inspect every line and recompile `LaunchFalloutLondon.exe` + build the release zip yourself:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Version v1.0.4
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Version v1.1.0
 ```
 
-Run the automated messy-Windows verification matrix (clean VDF, Read-Only overwrites, special path characters, profile swap):
+Run the automated verification suites:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-InstallerMatrix.ps1
+python .\tests\Test-LinuxInstaller.py
 ```
 
-### `v1.0.4` SHA-256 Checksums
-- `FOLON_Installer-v1.0.4.zip`: `A1060A204299003638392BF81F10556CE0A01530866BA4ABDBC690F3A619EE0D`
-- `LaunchFalloutLondon.exe`: `A21CEFE0615E5B45584DBF7F8A0313A08CC23DEA0FD11BB4111A2711C34BECBF`
+SHA-256 checksums for each build are published in the corresponding [**GitHub Release**](https://github.com/haa-gg/fallout-london-installer/releases/latest) notes.
