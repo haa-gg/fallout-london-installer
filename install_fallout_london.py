@@ -1217,7 +1217,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if include_bugfixes and not args.non_interactive:
         print("\nOptional Community Bugfix Pack includes:")
         print("  - FixCanResumeStack.dll  : Fixes 60-second save/quicksave freeze")
-        print("  - FOLON_QuestBugfixes.esp: Auto-unsticks Swan & Mitre & Fidei Defensor quests")
+        print("  - FOLON_QuestBugfixes.esp: Fixes Swan & Mitre, Fidei Defensor & Islington Flight 1984 Pig-Rat CTD")
         if re.match(r"^[Nn]", input("Install optional Community Bugfix Pack? [Y/n]: ").strip()):
             include_bugfixes = False
 

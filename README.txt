@@ -13,7 +13,7 @@ What this does:
 5. Optionally installs the Community Bugfix Pack (prompted [Y/n] or -SkipBugfixPatch):
    - FixCanResumeStack.dll (fixes 60s save freeze)
    - HangRescue.dll (prevents PC/cursor lockups; Ctrl+Alt+Backspace force-kills)
-   - FOLON_QuestBugfixes.esp (ESL plugin auto-unsticking Swan & Mitre / Fidei Defensor)
+   - FOLON_QuestBugfixes.esp (ESL plugin fixing Swan & Mitre, Fidei Defensor, and Islington Flight 1984 Pig-Rat CTD)
 6. Applies borderless flip-model INI settings matched to your monitor/CPU and
    LaunchFalloutLondon.exe (also sets the top-hat Fallout: London icon on the
    Windows Taskbar while both the installer and the game are running).

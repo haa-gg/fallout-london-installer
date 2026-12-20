@@ -1258,7 +1258,7 @@ if ($includeBugfixes -and -not $NonInteractive) {
     Write-Host "Optional Community Bugfix Pack includes:" -ForegroundColor Yellow
     Write-Host "  - FixCanResumeStack.dll  : Fixes 60-second save/quicksave freeze"
     Write-Host "  - HangRescue.dll         : Prevents PC/Task Manager lockup (Ctrl+Alt+Backspace force-kill)"
-    Write-Host "  - FOLON_QuestBugfixes.esp: Auto-unsticks Swan & Mitre (InsideSMScene/Nelson) & Fidei Defensor (Escape)"
+    Write-Host "  - FOLON_QuestBugfixes.esp: Fixes Swan & Mitre, Fidei Defensor & Islington Flight 1984 Pig-Rat CTD"
     $bfChoice = Read-Host "Install optional Community Bugfix Pack? [Y/n]"
     if ($bfChoice -match '^[Nn]') { $includeBugfixes = $false }
 }

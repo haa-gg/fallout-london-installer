@@ -37,7 +37,7 @@ A self-contained **Windows & Linux / Steam Deck (SteamOS)** installer that lets 
 6. **Optionally installs the Community Bugfix Pack** (`[Y/n]` prompt, or pass `-SkipBugfixPatch`):
    - `FixCanResumeStack.dll` — fixes the 60-second Papyrus save/quicksave freeze.
    - `HangRescue.dll` — prevents Windows display/Task Manager lockups (`Ctrl+Shift+Esc` frees cursor/priority, `Ctrl+Alt+Backspace` force-kills in `< 60 ms`).
-   - `FOLON_QuestBugfixes.esp` + `BugfixMonitor.pex` — ESL-flagged zero-conflict plugin that auto-unsticks *Swan & Mitre* (`Stage 107 / InsideSMScene / Nelson`) and *Fidei Defensor* (`Stage 55/58 -> 59/60`).
+   - `FOLON_QuestBugfixes.esp` + `BugfixMonitor.pex` — ESL-flagged zero-conflict plugin that auto-unsticks *Swan & Mitre* (`Stage 107 / InsideSMScene / Nelson`), *Fidei Defensor* (`Stage 55/58 -> 59/60`), and replaces the crashing burrowing Pig-Rat ambush spawns at *Skylanes Flight 1984* (`FOLIslingtonPlaneCrash`) with safe surface spawns.
 7. **Applies stability configs, live taskbar icon & launcher**: Borderless DXGI flip-model (`HighFPSPhysicsFix.ini`), `x-cell.toml` (`bThreads=false`), hardware-matched `Fallout4Prefs.ini`, and `LaunchFalloutLondon.exe` with the custom top-hat Vault Boy icon on both the installer and running game taskbar buttons.
 8. **Registers `"Fallout: London"` in Steam, Desktop & Start Menu**: Writes Steam `shortcuts.vdf` + custom `config/grid/` artwork, creates Desktop & Start Menu shortcuts tagged with `AppUserModelID`, and includes `Restore Steam FO4 Profile.lnk`. On launch/exit, `LaunchFalloutLondon.exe` automatically swaps:
    - `Documents\My Games\Fallout4_SteamCC` <-> `Fallout4_London`
@@ -93,7 +93,7 @@ No. **Fallout: London** itself is free to claim on GOG with any free GOG account
 ### What fixes are included for crashes, freezes, and broken quests?
 - **60-second save freeze:** `FixCanResumeStack.dll`
 - **Black-screen / Task Manager lockup:** Borderless flip-model + Windows Ghosting + `HangRescue.dll` (`Ctrl+Shift+Esc` and `Ctrl+Alt+Backspace` hotkeys)
-- **Known quest progression stalls:** `FOLON_QuestBugfixes.esp` for *Swan & Mitre* (`Stage 107 / Nelson`) and *Fidei Defensor* (escape stage update)
+- **Known quest & crash fixes:** `FOLON_QuestBugfixes.esp` for *Swan & Mitre* (`Stage 107 / Nelson`), *Fidei Defensor* (escape stage update), and *Skylanes Flight 1984* (unlinks crashing Pig-Rat ambush spawns), plus `bNVFlexDrawDebris=0` / `bNVFlexInstanceDebris=0` for AMD/NVIDIA Weapon Debris stability
 
 ---
 
