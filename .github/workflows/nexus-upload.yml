@@ -1,0 +1,39 @@
+name: Upload Release to Nexus Mods
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to mirror (e.g. v1.1.2)"
+        required: true
+
+jobs:
+  nexus-upload:
+    runs-on: ubuntu-latest
+    if: ${{ secrets.NEXUSMODS_API_KEY != '' && vars.NEXUSMODS_FILE_ID != '' }}
+    steps:
+      - name: Download release zip from GitHub
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          mkdir -p dist
+          gh release download "$TAG" --repo "${{ github.repository }}" --pattern "FOLON_Installer-*.zip" --dir dist
+          ls -la dist
+          ZIP_PATH="$(ls dist/FOLON_Installer-*.zip | head -n 1)"
+          echo "ZIP_PATH=$ZIP_PATH" >> "$GITHUB_ENV"
+          echo "CLEAN_VER=${TAG#v}" >> "$GITHUB_ENV"
+
+      - name: Upload to Nexus Mods (Mod #112887)
+        uses: Nexus-Mods/upload-action@v1
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          mod_id: '112887'
+          file_id: ${{ vars.NEXUSMODS_FILE_ID }}
+          filename: ${{ env.ZIP_PATH }}
+          version: ${{ env.CLEAN_VER }}
+          category: 'main'
+          archive_existing_version: 'true'
+          changelog: ${{ github.event.release.body || 'Automated GitHub Release mirror' }}

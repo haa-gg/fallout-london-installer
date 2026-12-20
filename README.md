@@ -5,12 +5,17 @@
 # Fallout: London Standalone Installer (for Steam Next-Gen & Modded Fallout 4)
 
 [![Latest Release](https://img.shields.io/github/v/release/haa-gg/fallout-london-installer?label=Download%20Latest&color=2ea44f)](https://github.com/haa-gg/fallout-london-installer/releases/latest)
+[![Nexus Mods](https://img.shields.io/badge/Nexus%20Mods-Mod%20%23112887-da8e35)](https://www.nexusmods.com/fallout4/mods/112887)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Linux%20%2F%20Steam%20Deck-0078d4)](#requirements)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 A self-contained **Windows & Linux / Steam Deck (SteamOS)** installer that lets Steam *Fallout 4* owners — including heavily modded or **Creation Club Next-Gen (`1.10.980+`)** setups — install and play **Fallout: London** in a completely isolated second directory **without deleting or breaking your existing Steam Fallout 4 install, Creation Club items, or saves**.
 
-> **Direct Download:** Grab the latest `FOLON_Installer-v*.zip` from [**GitHub Releases**](https://github.com/haa-gg/fallout-london-installer/releases/latest), extract it, and run **`Install_Fallout_London.bat`** (Windows) or **`bash Install_Fallout_London_Linux.sh`** (Linux / Steam Deck Desktop Mode).
+> **Direct Download:** Grab the latest `FOLON_Installer-v*.zip` from [**GitHub Releases**](https://github.com/haa-gg/fallout-london-installer/releases/latest) or [**Nexus Mods**](https://www.nexusmods.com/fallout4/mods/112887), extract it, and run **`Install_Fallout_London.bat`** (Windows) or **`bash Install_Fallout_London_Linux.sh`** (Linux / Steam Deck Desktop Mode).
+
+<p align="center">
+  <img src="assets/FOLON-in-Steam.png" alt="Fallout: London registered alongside Fallout 4 in Steam" width="760">
+</p>
 
 ---
 
