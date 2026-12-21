@@ -14,14 +14,52 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ vars.NEXUSMODS_FILE_ID != '' }}
     steps:
-      - name: Verify Nexus API secret is configured
+      - name: Verify Nexus API secret and resolve v3 IDs
         env:
           NEXUSMODS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+          NEXUSMODS_FILE_ID: ${{ vars.NEXUSMODS_FILE_ID }}
         run: |
           if [ -z "$NEXUSMODS_API_KEY" ]; then
             echo "NEXUSMODS_API_KEY secret is empty; skipping upload."
             exit 1
           fi
+          python3 - <<'PY'
+          import json, os, urllib.error, urllib.request
+
+          api_key = os.environ["NEXUSMODS_API_KEY"].strip()
+          cfg_file_id = os.environ["NEXUSMODS_FILE_ID"].strip()
+          headers = {"apikey": api_key, "User-Agent": "FOLON-Installer-Release/1.0"}
+
+          def get_json(path: str):
+              req = urllib.request.Request("https://api.nexusmods.com/v3" + path, headers=headers)
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          mod_resp = get_json("/games/fallout4/mods/112887")
+          mod_v3_id = (mod_resp.get("data") or mod_resp)["id"]
+
+          file_v3_id = None
+          try:
+              f_resp = get_json(f"/mod-files/{cfg_file_id}")
+              file_v3_id = (f_resp.get("data") or f_resp)["id"]
+          except urllib.error.HTTPError:
+              try:
+                  fv_resp = get_json(f"/games/fallout4/mod-file-versions/{cfg_file_id}")
+                  fv_data = fv_resp.get("data") or fv_resp
+                  file_v3_id = fv_data["file"]["id"]
+              except urllib.error.HTTPError:
+                  files_resp = get_json(f"/mods/{mod_v3_id}/files")
+                  files_data = files_resp.get("data") or files_resp
+                  items = files_data.get("mod_files") or []
+                  if not items:
+                      raise RuntimeError(f"Could not resolve v3 file_id from {cfg_file_id}; response={files_data}")
+                  file_v3_id = items[0]["id"]
+
+          print(f"Resolved Nexus v3 IDs -> mod_id={mod_v3_id}, file_id={file_v3_id}")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as gh_env:
+              gh_env.write(f"NEXUS_V3_MOD_ID={mod_v3_id}\n")
+              gh_env.write(f"NEXUS_V3_FILE_ID={file_v3_id}\n")
+          PY
 
       - name: Download release zip from GitHub
         env:
@@ -44,8 +82,8 @@ jobs:
         uses: Nexus-Mods/upload-action@v1.0.0-beta.11
         with:
           api_key: ${{ secrets.NEXUSMODS_API_KEY }}
-          mod_id: '112887'
-          file_id: ${{ vars.NEXUSMODS_FILE_ID }}
+          mod_id: ${{ env.NEXUS_V3_MOD_ID }}
+          file_id: ${{ env.NEXUS_V3_FILE_ID }}
           filename: ${{ env.ZIP_PATH }}
           display_name: FOLON Installer v${{ env.CLEAN_VER }}
           version: ${{ env.CLEAN_VER }}
