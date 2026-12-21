@@ -232,8 +232,8 @@ class TestLinuxInstaller(unittest.TestCase):
         sd_card.mkdir(parents=True, exist_ok=True)
 
         # Mock distinct st_dev and statvfs free space (Internal=25 GB, SD=400 GB)
-        fake_home_stat = mock.MagicMock(st_dev=100)
-        fake_sd_stat = mock.MagicMock(st_dev=200)
+        fake_home_stat = mock.MagicMock(st_dev=100, st_mode=0o40755)
+        fake_sd_stat = mock.MagicMock(st_dev=200, st_mode=0o40755)
         orig_stat = Path.stat
 
         def fake_stat(p: Path, *args, **kwargs):

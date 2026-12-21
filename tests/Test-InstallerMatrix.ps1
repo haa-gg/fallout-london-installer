@@ -259,7 +259,7 @@ try {
         (Get-Item $vdfOld).LastWriteTimeUtc = (Get-Date).ToUniversalTime().AddDays(-30)
         (Get-Item $vdfNew).LastWriteTimeUtc = (Get-Date).ToUniversalTime().AddMinutes(-5)
 
-        & $InstallerPath -TargetDir $target -FolonSourceDir $folonSrc -SkipDepotDownloader -NonInteractive -TestSteamRoot $steamRoot -TestProfileRoot $prof -TestShellRoot $shell
+        & $InstallerPath -TargetDir $target -FolonSourceDir $folonSrc -SkipDepotDownloader -NonInteractive -TestSteamRoot $steamRoot -TestProfileRoot $prof -TestShellRoot $shell -TestGpuVendor "NVIDIA"
 
         # Zero Next-Gen/CC/ENB/mod leaks
         foreach ($forbidden in @(
@@ -359,7 +359,7 @@ try {
         New-MessyFallout4Tree $fo4Src
         New-MockFolonTree $folonSrc
 
-        & $InstallerPath -TargetDir $target -FolonSourceDir $folonSrc -SkipDepotDownloader -NonInteractive -TestSteamRoot $steamRoot -TestProfileRoot $prof -TestShellRoot $shell
+        & $InstallerPath -TargetDir $target -FolonSourceDir $folonSrc -SkipDepotDownloader -NonInteractive -TestSteamRoot $steamRoot -TestProfileRoot $prof -TestShellRoot $shell -TestGpuVendor "NVIDIA"
 
         # Fresh user (no MyGames\Fallout4 yet) -> test launcher swap to London and restore
         $p1 = Start-Process -FilePath $LauncherExe -ArgumentList ("--test-swap `"{0}`"" -f $prof) -Wait -PassThru
@@ -477,13 +477,65 @@ try {
         New-MockFolonTree $folonSrc
 
         $strippedInstaller = Join-Path $strippedRepo "Install_Fallout_London.ps1"
-        & $strippedInstaller -SteamGameDir $fo4Src -TargetDir $target -FolonSourceDir $folonSrc -BugfixArchivePath $bfZip -SkipDepotDownloader -NonInteractive -TestSteamRoot $steamRoot -TestProfileRoot $prof -TestShellRoot $shell
+        & $strippedInstaller -SteamGameDir $fo4Src -TargetDir $target -FolonSourceDir $folonSrc -BugfixArchivePath $bfZip -SkipDepotDownloader -NonInteractive -TestSteamRoot $steamRoot -TestProfileRoot $prof -TestShellRoot $shell -TestGpuVendor "NVIDIA"
         $compiledExe = Join-Path $target "LaunchFalloutLondon.exe"
         Assert-True (Test-Path -LiteralPath $compiledExe) "On-the-fly csc.exe did not compile LaunchFalloutLondon.exe"
         Assert-True (Test-Path -LiteralPath (Join-Path $target "Data\F4SE\Plugins\FixCanResumeStack.dll")) "FixCanResumeStack.dll not installed from bugfix zip"
         Assert-True (Test-Path -LiteralPath (Join-Path $target "Data\F4SE\Plugins\HangRescue.dll")) "HangRescue.dll not installed from bugfix zip"
         $pTest = Start-Process -FilePath $compiledExe -ArgumentList ("--test-swap `"{0}`"" -f $prof) -Wait -PassThru
         Assert-True ($pTest.ExitCode -eq 0) "Locally compiled LaunchFalloutLondon.exe --test-swap failed"
+    }
+
+    Invoke-Scenario "4f_AmdGpu_DxvkVideoFix_EnbProxy_And_DualGpu" {
+        $s = Join-Path $MatrixRoot "S4f [AMD & DXVK]"
+        $tarCmd = Get-Command tar.exe -ErrorAction SilentlyContinue
+        Assert-True ($null -ne $tarCmd) "tar.exe must be available on Windows 10/11"
+
+        # Build mock dxvk-2.4.1.tar.gz containing x64/d3d11.dll + x64/dxgi.dll + x86/decoy
+        $dxvkStage = Join-Path $s "dxvk_build\dxvk-2.4.1"
+        New-MockFile (Join-Path $dxvkStage "x64\d3d11.dll") "DXVK_X64_D3D11"
+        New-MockFile (Join-Path $dxvkStage "x64\dxgi.dll")  "DXVK_X64_DXGI"
+        New-MockFile (Join-Path $dxvkStage "x86\d3d11.dll") "WRONG_X86_D3D11"
+        $dxvkTgz = Join-Path $s "dxvk-2.4.1.tar.gz"
+        & $tarCmd.Source -czf $dxvkTgz -C (Join-Path $s "dxvk_build") "dxvk-2.4.1"
+        Assert-True ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $dxvkTgz)) "Failed creating mock dxvk-2.4.1.tar.gz"
+
+        $steamRoot = Join-Path $s "Steam"
+        $fo4Src = Join-Path $steamRoot "steamapps\common\Fallout 4"
+        $folonSrc = Join-Path $s "Folon"
+        New-MockFile (Join-Path $steamRoot "steam.exe")
+        New-Item -ItemType Directory -Force (Join-Path $steamRoot "userdata\88888") | Out-Null
+        New-MessyFallout4Tree $fo4Src
+        New-MockFolonTree $folonSrc
+
+        # 1) Pure AMD GPU -> installs x64 d3d11.dll + dxgi.dll and keeps borderless + NVFlex=0
+        $tAmd = Join-Path $s "TargetAmd"
+        $pAmd = Join-Path $s "ProfAmd"
+        & $InstallerPath -SteamGameDir $fo4Src -TargetDir $tAmd -FolonSourceDir $folonSrc -DxvkArchivePath $dxvkTgz -SkipDepotDownloader -NonInteractive -TestSteamRoot $steamRoot -TestProfileRoot $pAmd -TestShellRoot (Join-Path $s "Shell1") -TestGpuVendor "AMD"
+        Assert-True ((Get-Content -Raw -LiteralPath (Join-Path $tAmd "d3d11.dll")) -eq "DXVK_X64_D3D11") "DXVK x64 d3d11.dll missing or wrong arch"
+        Assert-True ((Get-Content -Raw -LiteralPath (Join-Path $tAmd "dxgi.dll"))  -eq "DXVK_X64_DXGI")  "DXVK x64 dxgi.dll missing"
+        $prefsAmd = Get-Content -Raw -LiteralPath (Join-Path $pAmd "MyGames\Fallout4_London\Fallout4Prefs.ini")
+        Assert-True ($prefsAmd -match 'bBorderless=1' -and $prefsAmd -match 'bFull Screen=0' -and $prefsAmd -match 'bNVFlexEnable=0') "Borderless/NVFlex requirements failed on AMD DXVK target"
+
+        # 2) Dual GPU (Ryzen AMD iGPU + NVIDIA RTX dGPU) -> skips automatic DXVK unless -InstallDxvkFix
+        $tDual = Join-Path $s "TargetDual"
+        & $InstallerPath -SteamGameDir $fo4Src -TargetDir $tDual -FolonSourceDir $folonSrc -DxvkArchivePath $dxvkTgz -SkipDepotDownloader -NonInteractive -TestSteamRoot $steamRoot -TestProfileRoot (Join-Path $s "ProfDual") -TestShellRoot (Join-Path $s "Shell2") -TestGpuVendor "AMD+NVIDIA"
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $tDual "d3d11.dll"))) "Dual AMD+NVIDIA host should not auto-install DXVK"
+
+        # 3) Explicit -SkipDxvkFix on AMD -> skips DXVK
+        $tSkip = Join-Path $s "TargetSkip"
+        & $InstallerPath -SteamGameDir $fo4Src -TargetDir $tSkip -FolonSourceDir $folonSrc -DxvkArchivePath $dxvkTgz -SkipDxvkFix -SkipDepotDownloader -NonInteractive -TestSteamRoot $steamRoot -TestProfileRoot (Join-Path $s "ProfSkip") -TestShellRoot (Join-Path $s "Shell3") -TestGpuVendor "AMD"
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $tSkip "d3d11.dll"))) "-SkipDxvkFix did not skip DXVK on AMD"
+
+        # 4) Existing ENB d3d11.dll + enblocal.ini -> installs DXVK as dxvk.dll and wires [PROXY]
+        $tEnb = Join-Path $s "TargetEnb"
+        New-MockFile (Join-Path $tEnb "d3d11.dll") "ENB_D3D11_KEEP"
+        New-MockFile (Join-Path $tEnb "enblocal.ini") "[GLOBAL]`r`nUseEffect=true`r`n"
+        & $InstallerPath -SteamGameDir $fo4Src -TargetDir $tEnb -FolonSourceDir $folonSrc -DxvkArchivePath $dxvkTgz -InstallDxvkFix -SkipDepotDownloader -NonInteractive -TestSteamRoot $steamRoot -TestProfileRoot (Join-Path $s "ProfEnb") -TestShellRoot (Join-Path $s "Shell4") -TestGpuVendor "NVIDIA"
+        Assert-True ((Get-Content -Raw -LiteralPath (Join-Path $tEnb "d3d11.dll")) -eq "ENB_D3D11_KEEP") "Existing ENB d3d11.dll was overwritten"
+        Assert-True ((Get-Content -Raw -LiteralPath (Join-Path $tEnb "dxvk.dll"))  -eq "DXVK_X64_D3D11") "DXVK proxy dxvk.dll not created for ENB"
+        $enbOut = Get-Content -Raw -LiteralPath (Join-Path $tEnb "enblocal.ini")
+        Assert-True ($enbOut -match '\[PROXY\]' -and $enbOut -match 'EnableProxyLibrary=true' -and $enbOut -match 'ProxyLibrary=dxvk\.dll') "enblocal.ini [PROXY] not configured"
     }
 } finally {
     Write-Host "`n==================== MATRIX SUMMARY ====================" -ForegroundColor Yellow

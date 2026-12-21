@@ -8,17 +8,21 @@ param(
     [string]$SteamGameDir,
     [string]$FolonSourceDir,
     [string]$BugfixArchivePath,
+    [string]$DxvkArchivePath,
     [switch]$SkipDepotDownloader,
     [switch]$SkipGogDownload,
     [switch]$SkipSteamShortcut,
     [switch]$SkipBugfixPatch,
+    [switch]$InstallDxvkFix,
+    [switch]$SkipDxvkFix,
     [switch]$ForceConfig,
     [switch]$DryRun,
     [switch]$NonInteractive,
     [string]$TestSteamRoot,
     [string]$TestSteamUserDataDir,
     [string]$TestProfileRoot,
-    [string]$TestShellRoot
+    [string]$TestShellRoot,
+    [string]$TestGpuVendor
 )
 
 $ErrorActionPreference = "Stop"
@@ -723,6 +727,49 @@ $BugfixDllHashes = @{
     "HangRescue.dll"        = "9C877EA50CD0A3977C9FA110A7899880CFA94C5CD654F817397571A64EFFF060"
 }
 
+$DxvkVersion       = "2.4.1"
+$DxvkArchiveUrl    = "https://github.com/doitsujin/dxvk/releases/download/v2.4.1/dxvk-2.4.1.tar.gz"
+$DxvkArchiveSha256 = "7B23DB4E1386B5D9A3EC0D83DAA8B06096B758639185C11A673373A5AE478D54"
+$DxvkDllHashes = @{
+    "d3d11.dll" = "6E3D71A0556FD26C463A494DC3146D9D19000A78E5BD1DAAA34FD930BE8A7926"
+    "dxgi.dll"  = "BBFA787995C5B2506320E8F7ECC98803531AB095B36AD770E860AA9EA215DD6F"
+}
+
+function Get-HostGpuInfo {
+    $adapters = New-Object System.Collections.Generic.List[string]
+    $hasAmd = $false
+    $hasNvidia = $false
+    $hasIntel = $false
+
+    if ($TestGpuVendor) {
+        foreach ($tok in ($TestGpuVendor -split '[+,;\s]+' | Where-Object { $_ })) {
+            $adapters.Add($tok)
+            if ($tok -imatch 'AMD|Radeon|1002') { $hasAmd = $true }
+            if ($tok -imatch 'NVIDIA|GeForce|10DE') { $hasNvidia = $true }
+            if ($tok -imatch 'Intel|Arc|8086') { $hasIntel = $true }
+        }
+    } else {
+        try {
+            $gpus = @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction Stop)
+            foreach ($g in $gpus) {
+                $desc = (@($g.Name, $g.AdapterCompatibility, $g.PNPDeviceID) | Where-Object { $_ }) -join " "
+                if ($g.Name) { $adapters.Add($g.Name) }
+                if ($desc -imatch 'VEN_1002|\bAMD\b|Radeon|Advanced Micro Devices') { $hasAmd = $true }
+                if ($desc -imatch 'VEN_10DE|NVIDIA|GeForce') { $hasNvidia = $true }
+                if ($desc -imatch 'VEN_8086|\bIntel\b|Arc|Iris|UHD Graphics') { $hasIntel = $true }
+            }
+        } catch {}
+    }
+
+    return [PSCustomObject]@{
+        Adapters        = ($adapters -join ", ")
+        HasAmd          = $hasAmd
+        HasNvidia       = $hasNvidia
+        HasIntel        = $hasIntel
+        AutoInstallDxvk = ($hasAmd -and -not $hasNvidia)
+    }
+}
+
 function Test-Sha256Match([string]$Path, [string]$ExpectedHash) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
     return ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ieq $ExpectedHash)
@@ -787,6 +834,160 @@ function Ensure-BugfixDlls([string]$PluginsDir) {
     }
 }
 
+function Get-DxvkBinaryPair {
+    $names = @("d3d11.dll", "dxgi.dll")
+    $cacheDir = Join-Path $ToolsDir ("dxvk-{0}" -f $DxvkVersion)
+    $isCustomTestArchive = [bool]($TestProfileRoot -and $DxvkArchivePath)
+
+    if (-not $DxvkArchivePath) {
+        $allCached = $true
+        foreach ($n in $names) {
+            if (-not (Test-Sha256Match (Join-Path $cacheDir $n) $DxvkDllHashes[$n])) { $allCached = $false; break }
+        }
+        if ($allCached) {
+            return @{
+                "d3d11.dll" = (Join-Path $cacheDir "d3d11.dll")
+                "dxgi.dll"  = (Join-Path $cacheDir "dxgi.dll")
+                TempRoot    = $null
+            }
+        }
+    }
+
+    New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+    $archiveName = ("dxvk-{0}.tar.gz" -f $DxvkVersion)
+    $archivePath = $null
+    $cleanupArchive = $false
+
+    if ($DxvkArchivePath) {
+        if (-not (Test-Path -LiteralPath $DxvkArchivePath -PathType Leaf)) {
+            throw ("Specified DXVK archive not found: {0}" -f $DxvkArchivePath)
+        }
+        $archivePath = $DxvkArchivePath
+    } else {
+        $localArchive = @(
+            (Join-Path $PayloadDir $archiveName),
+            (Join-Path $ToolsDir $archiveName),
+            (Join-Path $ScriptRoot ("dist\{0}" -f $archiveName))
+        ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+
+        if ($localArchive) {
+            $archivePath = $localArchive
+        } else {
+            $archivePath = Join-Path $cacheDir $archiveName
+            $cleanupArchive = $true
+            Write-Host ("Downloading DXVK v{0} (AMD GPU Bink video crash fix) from GitHub..." -f $DxvkVersion) -ForegroundColor Yellow
+            $prevProg = $ProgressPreference
+            try {
+                $ProgressPreference = 'SilentlyContinue'
+                Invoke-WebRequest -Uri $DxvkArchiveUrl -OutFile $archivePath -UseBasicParsing
+            } finally {
+                $ProgressPreference = $prevProg
+            }
+        }
+    }
+
+    $extractTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("folon_dxvk_" + [guid]::NewGuid().ToString("N"))
+    try {
+        if (-not $isCustomTestArchive -and -not (Test-Sha256Match $archivePath $DxvkArchiveSha256)) {
+            throw ("SHA-256 verification failed for DXVK archive: {0}" -f $archivePath)
+        }
+
+        $tarCmd = Get-Command tar.exe -ErrorAction SilentlyContinue
+        if (-not $tarCmd) {
+            throw "Windows tar.exe not found; cannot extract dxvk-2.4.1.tar.gz automatically."
+        }
+        New-Item -ItemType Directory -Force -Path $extractTmp | Out-Null
+        & $tarCmd.Source -xzf $archivePath -C $extractTmp
+        if ($LASTEXITCODE -ne 0) {
+            throw ("tar.exe failed extracting DXVK archive (exit {0})." -f $LASTEXITCODE)
+        }
+
+        $x64D3d11 = Get-ChildItem -LiteralPath $extractTmp -Recurse -File -Filter "d3d11.dll" | Where-Object { $_.Directory.Name -ieq "x64" } | Select-Object -First 1
+        $x64Dxgi  = Get-ChildItem -LiteralPath $extractTmp -Recurse -File -Filter "dxgi.dll"  | Where-Object { $_.Directory.Name -ieq "x64" } | Select-Object -First 1
+        if (-not $x64D3d11 -or -not $x64Dxgi) {
+            throw "Could not find x64\d3d11.dll and x64\dxgi.dll inside DXVK archive."
+        }
+
+        if (-not $isCustomTestArchive) {
+            if (-not (Test-Sha256Match $x64D3d11.FullName $DxvkDllHashes["d3d11.dll"])) {
+                throw "SHA-256 verification failed for extracted DXVK x64\d3d11.dll."
+            }
+            if (-not (Test-Sha256Match $x64Dxgi.FullName $DxvkDllHashes["dxgi.dll"])) {
+                throw "SHA-256 verification failed for extracted DXVK x64\dxgi.dll."
+            }
+            Copy-FileForce $x64D3d11.FullName (Join-Path $cacheDir "d3d11.dll")
+            Copy-FileForce $x64Dxgi.FullName  (Join-Path $cacheDir "dxgi.dll")
+            Remove-Item -LiteralPath $extractTmp -Recurse -Force -ErrorAction SilentlyContinue
+            return @{
+                "d3d11.dll" = (Join-Path $cacheDir "d3d11.dll")
+                "dxgi.dll"  = (Join-Path $cacheDir "dxgi.dll")
+                TempRoot    = $null
+            }
+        }
+
+        return @{
+            "d3d11.dll" = $x64D3d11.FullName
+            "dxgi.dll"  = $x64Dxgi.FullName
+            TempRoot    = $extractTmp
+        }
+    } catch {
+        Remove-Item -LiteralPath $extractTmp -Recurse -Force -ErrorAction SilentlyContinue
+        throw
+    } finally {
+        if ($cleanupArchive) { Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+function Install-DxvkAmdFix([string]$DestRoot) {
+    $bins = Get-DxvkBinaryPair
+    try {
+        $srcD3d11 = $bins["d3d11.dll"]
+        $srcDxgi  = $bins["dxgi.dll"]
+        $srcD3d11Hash = (Get-FileHash -LiteralPath $srcD3d11 -Algorithm SHA256).Hash
+        $srcDxgiHash  = (Get-FileHash -LiteralPath $srcDxgi  -Algorithm SHA256).Hash
+
+        $dstD3d11 = Join-Path $DestRoot "d3d11.dll"
+        $dstDxgi  = Join-Path $DestRoot "dxgi.dll"
+        $enbIni   = Join-Path $DestRoot "enblocal.ini"
+        $proxyMode = $false
+        $d3d11Skipped = $false
+
+        if ((Test-Path -LiteralPath $dstD3d11 -PathType Leaf) -and -not (Test-Sha256Match $dstD3d11 $srcD3d11Hash)) {
+            if (Test-Path -LiteralPath $enbIni -PathType Leaf) {
+                $dstDxvkProxy = Join-Path $DestRoot "dxvk.dll"
+                Copy-FileForce $srcD3d11 $dstDxvkProxy
+                Set-IniKeyValue $enbIni "PROXY" "EnableProxyLibrary" "true"
+                Set-IniKeyValue $enbIni "PROXY" "InitProxyFunctions" "true"
+                Set-IniKeyValue $enbIni "PROXY" "ProxyLibrary" "dxvk.dll"
+                $proxyMode = $true
+                Write-Host "Existing d3d11.dll (ENB) detected: installed DXVK as dxvk.dll and enabled [PROXY] in enblocal.ini." -ForegroundColor Yellow
+            } else {
+                $d3d11Skipped = $true
+                Write-Warning "Existing custom d3d11.dll detected in game folder (without enblocal.ini); skipping DXVK d3d11.dll overwrite."
+            }
+        } else {
+            Copy-FileForce $srcD3d11 $dstD3d11
+        }
+
+        if ((Test-Path -LiteralPath $dstDxgi -PathType Leaf) -and -not (Test-Sha256Match $dstDxgi $srcDxgiHash)) {
+            Write-Warning "Existing custom dxgi.dll detected in game folder; skipping DXVK dxgi.dll overwrite."
+        } else {
+            Copy-FileForce $srcDxgi $dstDxgi
+        }
+
+        if (-not $d3d11Skipped) {
+            $modeNote = if ($proxyMode) { "dxvk.dll proxy + dxgi.dll" } else { "d3d11.dll + dxgi.dll" }
+            Write-Host ("Installed DXVK v{0} ({1}) for AMD GPU New Game/Metro Bink video stability." -f $DxvkVersion, $modeNote) -ForegroundColor Green
+            Write-Host "  Tip: DXVK uses Borderless mode (configured). If videos still freeze, disable Steam/RTSS/OBS overlays." -ForegroundColor Gray
+        }
+        return [PSCustomObject]@{ Installed = (-not $d3d11Skipped); ProxyMode = $proxyMode }
+    } finally {
+        if ($bins.TempRoot) {
+            Remove-Item -LiteralPath $bins.TempRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Ensure-LauncherExe([string]$DestRoot) {
     $outExe = Join-Path $DestRoot "LaunchFalloutLondon.exe"
     $prebuilt = Join-Path $PayloadDir "LaunchFalloutLondon.exe"
@@ -819,7 +1020,7 @@ function Ensure-LauncherExe([string]$DestRoot) {
     }
 }
 
-function Install-OverlayAndProfiles([string]$DestRoot, [bool]$IncludeBugfixes = $true) {
+function Install-OverlayAndProfiles([string]$DestRoot, [bool]$IncludeBugfixes = $true, [bool]$IncludeDxvk = $false) {
     $f4sePlugins = Join-Path $DestRoot "Data\F4SE\Plugins"
     New-Item -ItemType Directory -Force -Path $f4sePlugins | Out-Null
 
@@ -866,6 +1067,17 @@ function Install-OverlayAndProfiles([string]$DestRoot, [bool]$IncludeBugfixes = 
     Update-HardwarePrefs -PrefsPath $docPrefs -HostInfo $hostInfo
     Update-HardwarePrefs -PrefsPath (Join-Path $DestRoot "Fallout4\Fallout4Prefs.ini") -HostInfo $hostInfo
 
+    if ($IncludeDxvk) {
+        foreach ($prefPath in @($docPrefs, (Join-Path $DestRoot "Fallout4\Fallout4Prefs.ini"))) {
+            if (Test-Path -LiteralPath $prefPath -PathType Leaf) {
+                Set-IniKeyValue $prefPath "NVFlex" "bNVFlexEnable" "0"
+                Set-IniKeyValue $prefPath "NVFlex" "bNVFlexDrawDebris" "0"
+                Set-IniKeyValue $prefPath "NVFlex" "bNVFlexInstanceDebris" "0"
+            }
+        }
+        $null = Install-DxvkAmdFix -DestRoot $DestRoot
+    }
+
     $pluginsContent = "# This file is used by Fallout4 to keep track of your downloaded content.`r`n# Please do not modify this file.`r`n*LondonWorldSpace.esm`r`n*LondonWorldSpace-DLCBlock.esp`r`n"
     if ($IncludeBugfixes -and (Test-Path -LiteralPath (Join-Path $DestRoot "Data\FOLON_QuestBugfixes.esp") -PathType Leaf)) {
         $pluginsContent += "*FOLON_QuestBugfixes.esp`r`n"
@@ -874,11 +1086,13 @@ function Install-OverlayAndProfiles([string]$DestRoot, [bool]$IncludeBugfixes = 
     [System.IO.File]::WriteAllText((Join-Path $localLondon "Plugins.txt"), $pluginsContent, [System.Text.Encoding]::ASCII)
     [System.IO.File]::WriteAllText((Join-Path $localLondon "DLCList.txt"), $dlcListContent, [System.Text.Encoding]::ASCII)
 
-    $patchMsg = if ($IncludeBugfixes) { "FixCanResumeStack.dll, HangRescue.dll, FOLON_QuestBugfixes.esp" } else { "optional bugfixes skipped" }
-    Write-Host ("Configured {0}x{1} borderless ({2} threads), {3}, and isolated profiles." -f $hostInfo.Width, $hostInfo.Height, $hostInfo.Threads, $patchMsg) -ForegroundColor Green
+    $patchParts = @()
+    if ($IncludeBugfixes) { $patchParts += "FixCanResumeStack.dll, HangRescue.dll, FOLON_QuestBugfixes.esp" } else { $patchParts += "optional bugfixes skipped" }
+    if ($IncludeDxvk) { $patchParts += ("DXVK v{0} (AMD video fix)" -f $DxvkVersion) }
+    Write-Host ("Configured {0}x{1} borderless ({2} threads), {3}, and isolated profiles." -f $hostInfo.Width, $hostInfo.Height, $hostInfo.Threads, ($patchParts -join ", ")) -ForegroundColor Green
 }
 
-function Test-FolonInstallIntegrity([string]$DestRoot, [bool]$IncludeBugfixes = $true) {
+function Test-FolonInstallIntegrity([string]$DestRoot, [bool]$IncludeBugfixes = $true, [bool]$IncludeDxvk = $false) {
     $requiredPaths = @(
         "Fallout4.exe",
         "f4se_loader.exe",
@@ -898,6 +1112,14 @@ function Test-FolonInstallIntegrity([string]$DestRoot, [bool]$IncludeBugfixes = 
             "Data\FOLON_QuestBugfixes.esp",
             "Data\Scripts\FOLON_QuestBugfixes\BugfixMonitor.pex"
         )
+    }
+    if ($IncludeDxvk) {
+        $requiredPaths += "dxgi.dll"
+        if (Test-Path -LiteralPath (Join-Path $DestRoot "enblocal.ini") -PathType Leaf) {
+            $requiredPaths += "dxvk.dll"
+        } else {
+            $requiredPaths += "d3d11.dll"
+        }
     }
     $missing = @()
     foreach ($rel in $requiredPaths) {
@@ -1282,9 +1504,25 @@ if (-not (Test-Path -LiteralPath (Join-Path $SteamGameDir "Fallout4.exe") -PathT
 }
 
 $exeVer = (Get-Item -LiteralPath (Join-Path $SteamGameDir "Fallout4.exe")).VersionInfo.FileVersion
+$gpuInfo = Get-HostGpuInfo
+$includeBugfixesDefault = -not $SkipBugfixPatch
+$includeDxvkDefault = if ($SkipDxvkFix) {
+    $false
+} elseif ($InstallDxvkFix) {
+    $true
+} elseif ($SkipBugfixPatch) {
+    $false
+} else {
+    $gpuInfo.AutoInstallDxvk
+}
+
 Write-Host ("Steam root     : {0}" -f $SteamRoot)
 Write-Host ("Fallout 4 path : {0}" -f $SteamGameDir)
 Write-Host ("Current exe ver: {0}" -f $exeVer)
+if ($gpuInfo.Adapters) {
+    $gpuNote = if ($includeDxvkDefault) { " (AMD GPU: DXVK video fix enabled)" } elseif ($gpuInfo.HasAmd -and $gpuInfo.HasNvidia) { " (Dual AMD+NVIDIA: DXVK skipped unless -InstallDxvkFix)" } else { "" }
+    Write-Host ("Host GPU       : {0}{1}" -f $gpuInfo.Adapters, $gpuNote)
+}
 
 $missingEsms = @()
 foreach ($esm in $RequiredEsms) {
@@ -1354,7 +1592,7 @@ if ($DryRun) {
     }
     if ($TestProfileRoot) {
         $mockGame = Join-Path $TestProfileRoot "Game"
-        Install-OverlayAndProfiles -DestRoot $mockGame -IncludeBugfixes (-not $SkipBugfixPatch)
+        Install-OverlayAndProfiles -DestRoot $mockGame -IncludeBugfixes $includeBugfixesDefault -IncludeDxvk $includeDxvkDefault
         New-DesktopShortcut -DestRoot $mockGame -OverrideShellRoot $TestProfileRoot
         Write-Host ("Dry-run overlay, profile & shortcut test completed in: {0}" -f $TestProfileRoot) -ForegroundColor Green
     }
@@ -1380,18 +1618,27 @@ if (-not $SkipGogDownload) {
 }
 
 Write-Section "6. Applying Fixes, Tuned Configs & Launcher"
-$includeBugfixes = -not $SkipBugfixPatch
-if ($includeBugfixes -and -not $NonInteractive) {
+$includeBugfixes = $includeBugfixesDefault
+$includeDxvk = $includeDxvkDefault
+if (($includeBugfixes -or $includeDxvk) -and -not $NonInteractive) {
     Write-Host ""
     Write-Host "Optional Community Bugfix Pack includes:" -ForegroundColor Yellow
-    Write-Host "  - FixCanResumeStack.dll  : Fixes 60-second save/quicksave freeze"
-    Write-Host "  - HangRescue.dll         : Prevents PC/Task Manager lockup (Ctrl+Alt+Backspace force-kill)"
-    Write-Host "  - FOLON_QuestBugfixes.esp: Fixes Swan & Mitre, Fidei Defensor & Islington Flight 1984 Pig-Rat CTD"
+    if ($includeBugfixes) {
+        Write-Host "  - FixCanResumeStack.dll  : Fixes 60-second save/quicksave freeze"
+        Write-Host "  - HangRescue.dll         : Prevents PC/Task Manager lockup (Ctrl+Alt+Backspace force-kill)"
+        Write-Host "  - FOLON_QuestBugfixes.esp: Fixes Swan & Mitre, Fidei Defensor & Islington Flight 1984 Pig-Rat CTD"
+    }
+    if ($includeDxvk) {
+        Write-Host ("  - DXVK v{0} (AMD GPU)  : Fixes New Game intro & Metro train Bink video crashes/freezes" -f $DxvkVersion)
+    }
     $bfChoice = Read-Host "Install optional Community Bugfix Pack? [Y/n]"
-    if ($bfChoice -match '^[Nn]') { $includeBugfixes = $false }
+    if ($bfChoice -match '^[Nn]') {
+        $includeBugfixes = $false
+        if (-not $InstallDxvkFix) { $includeDxvk = $false }
+    }
 }
-Install-OverlayAndProfiles -DestRoot $TargetDir -IncludeBugfixes $includeBugfixes
-Test-FolonInstallIntegrity -DestRoot $TargetDir -IncludeBugfixes $includeBugfixes
+Install-OverlayAndProfiles -DestRoot $TargetDir -IncludeBugfixes $includeBugfixes -IncludeDxvk $includeDxvk
+Test-FolonInstallIntegrity -DestRoot $TargetDir -IncludeBugfixes $includeBugfixes -IncludeDxvk $includeDxvk
 
 if (-not $SkipSteamShortcut) {
     Write-Section "7. Registering Non-Steam Game & Custom Artwork"

@@ -39,10 +39,11 @@ A self-contained **Windows & Linux / Steam Deck (SteamOS)** installer that lets 
 3. **Copies ONLY clean Base + 6 official DLC files** into the new folder — skips Creation Club (`cc*`, `Fallout4.ccc`), `Fallout4 - TexturesPatch.ba2`, the High-Res Texture Pack, ENB DLLs, and existing mods.
 4. **Differential-downgrades the copy to `1.10.163.0`** using [DepotDownloader](https://github.com/SteamRE/DepotDownloader) (auto-downloaded on first run). Existing matching `.ba2` archives are SHA-1 verified and reused so only changed executables/depots download.
 5. **Downloads & merges Fallout: London** (free on GOG) via [heroic-gogdl](https://github.com/Heroic-Games-Launcher/heroic-gogdl) (auto-downloaded on first run), an already-downloaded GOG folder, or an offline `setup_fallout_london_*.exe` installer.
-6. **Optionally installs the Community Bugfix Pack** (`[Y/n]` prompt, or pass `-SkipBugfixPatch`):
+6. **Optionally installs the Community Bugfix Pack** (`[Y/n]` prompt, or pass `-SkipBugfixPatch` / `-InstallDxvkFix` / `-SkipDxvkFix`):
    - `FixCanResumeStack.dll` — fixes the 60-second Papyrus save/quicksave freeze.
    - `HangRescue.dll` — prevents Windows display/Task Manager lockups (`Ctrl+Shift+Esc` frees cursor/priority, `Ctrl+Alt+Backspace` force-kills in `< 60 ms`).
    - `FOLON_QuestBugfixes.esp` + `BugfixMonitor.pex` — ESL-flagged zero-conflict plugin that auto-unsticks *Swan & Mitre* (`Stage 107 / InsideSMScene / Nelson`), *Fidei Defensor* (`Stage 55/58 -> 59/60`), and replaces the crashing burrowing Pig-Rat ambush spawns at *Skylanes Flight 1984* (`FOLIslingtonPlaneCrash`) with safe surface spawns.
+   - **DXVK `v2.4.1` (AMD GPU Windows fix)** — auto-detected on Windows AMD GPUs (`-InstallDxvkFix` / `-SkipDxvkFix` to override); downloads & SHA-256 verifies official `dxvk-2.4.1.tar.gz` (`x64/d3d11.dll` + `x64/dxgi.dll`, or wires `dxvk.dll` + `[PROXY]` alongside ENB) to fix AMD Bink video freezes/crashes on **New Game**, **Metro train crash**, and **ending slides**. *(Linux / Steam Deck already uses Proton's built-in DXVK.)*
 7. **Applies stability configs, live taskbar icon & launcher**: Borderless DXGI flip-model (`HighFPSPhysicsFix.ini`), `x-cell.toml` (`bThreads=false`), hardware-matched `Fallout4Prefs.ini`, and `LaunchFalloutLondon.exe` with the custom top-hat Vault Boy icon on both the installer and running game taskbar buttons.
 8. **Registers `"Fallout: London"` in Steam, Desktop & Start Menu**: Writes Steam `shortcuts.vdf` + custom `config/grid/` artwork, creates Desktop & Start Menu shortcuts tagged with `AppUserModelID`, and includes `Restore Steam FO4 Profile.lnk`. On launch/exit, `LaunchFalloutLondon.exe` automatically swaps:
    - `Documents\My Games\Fallout4_SteamCC` <-> `Fallout4_London`
@@ -101,6 +102,7 @@ Yes. Your isolated `Fallout London` folder runs `1.10.163.0` separately from Ste
 ### What fixes are included for crashes, freezes, and broken quests?
 - **60-second save freeze:** `FixCanResumeStack.dll`
 - **Black-screen / Task Manager lockup:** Borderless flip-model + Windows Ghosting + `HangRescue.dll` (`Ctrl+Shift+Esc` and `Ctrl+Alt+Backspace` hotkeys)
+- **New Game / Metro train Bink video freeze (AMD GPUs on Windows):** Auto-installs official **DXVK `v2.4.1`** (`d3d11.dll` + `dxgi.dll`) with borderless mode + `bNVFlex*=0` (handles ENB `[PROXY]` automatically; Linux/Steam Deck already uses Proton's built-in DXVK)
 - **Known quest & crash fixes:** `FOLON_QuestBugfixes.esp` for *Swan & Mitre* (`Stage 107 / Nelson`), *Fidei Defensor* (escape stage update), and *Skylanes Flight 1984* (unlinks crashing Pig-Rat ambush spawns), plus `bNVFlexDrawDebris=0` / `bNVFlexInstanceDebris=0` for AMD/NVIDIA Weapon Debris stability
 
 ---
@@ -110,7 +112,7 @@ Yes. Your isolated `Fallout London` folder runs `1.10.163.0` separately from Ste
 All logic lives in readable PowerShell ([Install_Fallout_London.ps1](Install_Fallout_London.ps1)), Python ([install_fallout_london.py](install_fallout_london.py)), and C# ([payload/LaunchFalloutLondon.cs](payload/LaunchFalloutLondon.cs)) — the release zip ships **zero precompiled `.exe`/`.dll` binaries** (`LaunchFalloutLondon.exe` compiles locally via `.NET 4.x csc.exe` during install, and optional F4SE bugfix DLLs are downloaded & SHA-256 verified from `FOLON_Bugfix_DLLs.zip`). You can inspect every line and rebuild the release zip yourself:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Version v1.1.4
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Version v1.1.5
 ```
 
 Run the automated verification suites:

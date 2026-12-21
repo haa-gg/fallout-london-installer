@@ -14,6 +14,7 @@ What this does:
    - FixCanResumeStack.dll (fixes 60s save freeze)
    - HangRescue.dll (prevents PC/cursor lockups; Ctrl+Alt+Backspace force-kills)
    - FOLON_QuestBugfixes.esp (ESL plugin fixing Swan & Mitre, Fidei Defensor, and Islington Flight 1984 Pig-Rat CTD)
+   - DXVK v2.4.1 (auto-enabled on Windows AMD GPUs for New Game / Metro train Bink video crash fix; override with -InstallDxvkFix / -SkipDxvkFix)
 6. Applies borderless flip-model INI settings matched to your monitor/CPU and
    LaunchFalloutLondon.exe (also sets the top-hat Fallout: London icon on the
    Windows Taskbar while both the installer and the game are running).
