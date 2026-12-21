@@ -1045,6 +1045,7 @@ def register_steam_linux_shortcut(
                 time.sleep(0.5)
                 if subprocess.run(["pgrep", "-x", "steam"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
                     did_shutdown = True
+                    time.sleep(2.0)
                     break
 
     if vdf_path.is_file():
@@ -1069,7 +1070,15 @@ def register_steam_linux_shortcut(
     print(f"Registered 'Fallout: London' in Steam (userdata/{target_user.name}, AppID {app_id}, Proton={proton_tool}) with custom artwork.")
     if did_shutdown:
         cmd = ["flatpak", "run", "com.valvesoftware.Steam"] if is_flatpak else ["steam"]
-        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        if shutil.which("systemd-run") and os.environ.get("XDG_RUNTIME_DIR"):
+            subprocess.Popen(
+                ["systemd-run", "--user", "--quiet", "--collect", *cmd],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        else:
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     return app_id
 
 
