@@ -48,6 +48,19 @@ if grep -q $'\r' "$INSTALLER_DIR/Install_Fallout_London_SteamDeck.desktop"; then
 fi
 bash -n "$INSTALLER_DIR/Install_Fallout_London_Linux.sh"
 
+echo "[check] Verifying release zip contains zero PE (.exe / .dll) binaries:"
+if unzip -l "$ZIP_PATH" | grep -qiE '\.(exe|dll)$'; then
+    echo "FAIL: PE binary found inside main release archive $ZIP_PATH!" >&2
+    unzip -l "$ZIP_PATH" | grep -iE '\.(exe|dll)$' >&2
+    exit 1
+fi
+
+# Provide the companion FOLON_Bugfix_DLLs.zip alongside extracted archive for offline CI verification
+if [ -f "$REPO_WIN/dist/FOLON_Bugfix_DLLs.zip" ]; then
+    mkdir -p "$INSTALLER_DIR/tools"
+    cp "$REPO_WIN/dist/FOLON_Bugfix_DLLs.zip" "$INSTALLER_DIR/tools/FOLON_Bugfix_DLLs.zip"
+fi
+
 # Run unit tests directly on native Linux ext4
 echo "[step] Running Test-LinuxInstaller.py on real Linux ext4..."
 cp -r "$REPO_WIN/tests" "$INSTALLER_DIR/"

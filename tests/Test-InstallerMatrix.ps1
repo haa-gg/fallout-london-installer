@@ -444,6 +444,47 @@ try {
         $psTxt = Get-Content -LiteralPath $InstallerPath -Raw
         Assert-True ($psTxt -match 'GOGDL_CONFIG_PATH') "GOGDL_CONFIG_PATH isolation missing in Install_Fallout_London.ps1"
     }
+
+    Invoke-Scenario "4e_ZeroPE_ZipSim_CompilesCs_And_VerifiesBugfixZip" {
+        $s = Join-Path $MatrixRoot "S4e"
+        $strippedRepo = Join-Path $s "StrippedInstaller"
+        $strippedPayload = Join-Path $strippedRepo "payload"
+        New-Item -ItemType Directory -Force -Path $strippedRepo | Out-Null
+        Copy-Item (Join-Path $RepoRoot "Install_Fallout_London.ps1") $strippedRepo -Force
+        Copy-Item (Join-Path $RepoRoot "assets") (Join-Path $strippedRepo "assets") -Recurse -Force
+        Copy-Item (Join-Path $RepoRoot "payload") $strippedPayload -Recurse -Force
+        foreach ($pe in @("LaunchFalloutLondon.exe", "FixCanResumeStack.dll", "HangRescue.dll")) {
+            $p = Join-Path $strippedPayload $pe
+            if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
+        }
+        $bfZip = Join-Path $s "FOLON_Bugfix_DLLs.zip"
+        $bfTmp = Join-Path $s "bf_stage"
+        New-Item -ItemType Directory -Force -Path $bfTmp | Out-Null
+        Copy-Item (Join-Path $RepoRoot "payload\FixCanResumeStack.dll") $bfTmp -Force
+        Copy-Item (Join-Path $RepoRoot "payload\HangRescue.dll") $bfTmp -Force
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::CreateFromDirectory($bfTmp, $bfZip)
+
+        $steamRoot = Join-Path $s "Steam"
+        $fo4Src = Join-Path $steamRoot "steamapps\common\Fallout 4"
+        $folonSrc = Join-Path $s "Folon"
+        $target = Join-Path $s "Target"
+        $prof = Join-Path $s "Profile"
+        $shell = Join-Path $s "Shell"
+        New-MockFile (Join-Path $steamRoot "steam.exe")
+        New-Item -ItemType Directory -Force (Join-Path $steamRoot "userdata\66666") | Out-Null
+        New-MessyFallout4Tree $fo4Src
+        New-MockFolonTree $folonSrc
+
+        $strippedInstaller = Join-Path $strippedRepo "Install_Fallout_London.ps1"
+        & $strippedInstaller -SteamGameDir $fo4Src -TargetDir $target -FolonSourceDir $folonSrc -BugfixArchivePath $bfZip -SkipDepotDownloader -NonInteractive -TestSteamRoot $steamRoot -TestProfileRoot $prof -TestShellRoot $shell
+        $compiledExe = Join-Path $target "LaunchFalloutLondon.exe"
+        Assert-True (Test-Path -LiteralPath $compiledExe) "On-the-fly csc.exe did not compile LaunchFalloutLondon.exe"
+        Assert-True (Test-Path -LiteralPath (Join-Path $target "Data\F4SE\Plugins\FixCanResumeStack.dll")) "FixCanResumeStack.dll not installed from bugfix zip"
+        Assert-True (Test-Path -LiteralPath (Join-Path $target "Data\F4SE\Plugins\HangRescue.dll")) "HangRescue.dll not installed from bugfix zip"
+        $pTest = Start-Process -FilePath $compiledExe -ArgumentList ("--test-swap `"{0}`"" -f $prof) -Wait -PassThru
+        Assert-True ($pTest.ExitCode -eq 0) "Locally compiled LaunchFalloutLondon.exe --test-swap failed"
+    }
 } finally {
     Write-Host "`n==================== MATRIX SUMMARY ====================" -ForegroundColor Yellow
     $Results | Format-Table -AutoSize

@@ -3,9 +3,16 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
+
+[assembly: AssemblyTitle("Fallout: London Standalone Launcher")]
+[assembly: AssemblyDescription("Profile-isolating F4SE launcher for Fallout: London")]
+[assembly: AssemblyProduct("Fallout: London Standalone Dual-Installer")]
+[assembly: AssemblyVersion("1.1.4.0")]
+[assembly: AssemblyFileVersion("1.1.4.0")]
 
 namespace FolonLauncher
 {

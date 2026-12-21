@@ -287,6 +287,7 @@ class TestLinuxInstaller(unittest.TestCase):
         self.assertEqual(resolved, custom_stage / "AltGogFolder/sub")
         py_src = (REPO_ROOT / "install_fallout_london.py").read_text(encoding="utf-8")
         self.assertIn("GOGDL_CONFIG_PATH", py_src)
+        self.assertIn("FOLON_Bugfix_DLLs.zip", py_src)
 
 
 if __name__ == "__main__":

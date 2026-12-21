@@ -7,6 +7,7 @@ an existing Steam Next-Gen / modded Fallout 4 install.
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import platform
@@ -901,12 +902,79 @@ def patch_buffout4_for_proton(dest_root: Path) -> bool:
     return False
 
 
+BUGFIX_DLL_SHA256 = {
+    "FixCanResumeStack.dll": "01d3810370023ca79d8bb169ad77826041afe16e1baedaf8ebfb3ea4ee19a43b",
+    "HangRescue.dll": "9c877ea50cd0a3977c9fa110a7899880cfa94c5cd654f817397571a64efff060",
+}
+
+
+def file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def ensure_bugfix_dlls(
+    script_root: Path,
+    tools_dir: Path,
+    payload_dir: Path,
+    plugins_dir: Path,
+    bugfix_archive: Optional[str] = None,
+) -> None:
+    names = ("FixCanResumeStack.dll", "HangRescue.dll")
+    if all((payload_dir / n).is_file() and file_sha256(payload_dir / n) == BUGFIX_DLL_SHA256[n] for n in names):
+        for n in names:
+            copy_file_force(payload_dir / n, plugins_dir / n)
+        return
+
+    cache_dir = tools_dir / "bugfix_dlls"
+    if all((cache_dir / n).is_file() and file_sha256(cache_dir / n) == BUGFIX_DLL_SHA256[n] for n in names):
+        for n in names:
+            copy_file_force(cache_dir / n, plugins_dir / n)
+        return
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    candidates = [Path(bugfix_archive).expanduser()] if bugfix_archive else []
+    candidates.extend([
+        payload_dir / "FOLON_Bugfix_DLLs.zip",
+        tools_dir / "FOLON_Bugfix_DLLs.zip",
+        script_root / "dist/FOLON_Bugfix_DLLs.zip",
+    ])
+    zip_path = next((p for p in candidates if p.is_file()), None)
+    cleanup_zip = False
+    if zip_path is None:
+        zip_path = cache_dir / "FOLON_Bugfix_DLLs.zip"
+        cleanup_zip = True
+        url = resolve_github_asset_url(
+            "haa-gg/fallout-london-installer",
+            "FOLON_Bugfix_DLLs.zip",
+            "https://github.com/haa-gg/fallout-london-installer/releases/latest/download/FOLON_Bugfix_DLLs.zip",
+        )
+        print("Downloading verified Community Bugfix DLLs from GitHub Releases...")
+        download_url(url, zip_path)
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        zf.extractall(cache_dir)
+    if cleanup_zip:
+        zip_path.unlink(missing_ok=True)
+
+    for n in names:
+        src = cache_dir / n
+        if not src.is_file() or file_sha256(src) != BUGFIX_DLL_SHA256[n]:
+            raise RuntimeError(f"SHA-256 verification failed for downloaded bugfix DLL: {n}")
+        copy_file_force(src, plugins_dir / n)
+
+
 def install_overlay_and_proton_prefix(
     script_root: Path,
+    tools_dir: Path,
     dest_root: Path,
     proton_prefix_root: Path,
     include_bugfixes: bool,
     force_config: bool,
+    bugfix_archive: Optional[str] = None,
 ) -> Dict[str, object]:
     payload_dir = script_root / "payload"
     assets_dir = script_root / "assets"
@@ -917,8 +985,7 @@ def install_overlay_and_proton_prefix(
     plugins_dir.mkdir(parents=True, exist_ok=True)
 
     if include_bugfixes:
-        copy_file_force(payload_dir / "FixCanResumeStack.dll", plugins_dir / "FixCanResumeStack.dll")
-        copy_file_force(payload_dir / "HangRescue.dll", plugins_dir / "HangRescue.dll")
+        ensure_bugfix_dlls(script_root, tools_dir, payload_dir, plugins_dir, bugfix_archive=bugfix_archive)
         patch_src = payload_dir / "bugfix_patch"
         esp_src = patch_src / "FOLON_QuestBugfixes.esp"
         if esp_src.is_file():
@@ -1243,6 +1310,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--non-interactive", action="store_true")
     parser.add_argument("--test-steam-root", help="Override Steam root path for testing.")
     parser.add_argument("--test-home", help="Override HOME directory for testing.")
+    parser.add_argument("--bugfix-archive", help="Optional path to FOLON_Bugfix_DLLs.zip.")
     args = parser.parse_args(argv)
 
     script_root = Path(__file__).resolve().parent
@@ -1373,7 +1441,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     compat_base = (steam_root / "steamapps/compatdata") if steam_root else (dest_root / "_ProtonPrefix")
     proton_prefix_root = compat_base / str(app_id)
-    install_overlay_and_proton_prefix(script_root, dest_root, proton_prefix_root, include_bugfixes, args.force_config)
+    install_overlay_and_proton_prefix(script_root, tools_dir, dest_root, proton_prefix_root, include_bugfixes, args.force_config, args.bugfix_archive)
     test_install_integrity(dest_root, include_bugfixes)
 
     print("\n==========================================================")

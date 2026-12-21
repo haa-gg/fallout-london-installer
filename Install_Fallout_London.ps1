@@ -7,6 +7,7 @@ param(
     [string]$TargetDir,
     [string]$SteamGameDir,
     [string]$FolonSourceDir,
+    [string]$BugfixArchivePath,
     [switch]$SkipDepotDownloader,
     [switch]$SkipGogDownload,
     [switch]$SkipSteamShortcut,
@@ -717,13 +718,113 @@ function Test-VcRedistX64([switch]$PromptInstall) {
     return $true
 }
 
+$BugfixDllHashes = @{
+    "FixCanResumeStack.dll" = "01D3810370023CA79D8BB169AD77826041AFE16E1BAEDAF8EBFB3EA4EE19A43B"
+    "HangRescue.dll"        = "9C877EA50CD0A3977C9FA110A7899880CFA94C5CD654F817397571A64EFFF060"
+}
+
+function Test-Sha256Match([string]$Path, [string]$ExpectedHash) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    return ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ieq $ExpectedHash)
+}
+
+function Ensure-BugfixDlls([string]$PluginsDir) {
+    $names = @("FixCanResumeStack.dll", "HangRescue.dll")
+    $cacheDir = Join-Path $ToolsDir "bugfix_dlls"
+
+    # 1. Local dev/repo payload or verified cache
+    $allInPayload = $true
+    foreach ($n in $names) {
+        if (-not (Test-Sha256Match (Join-Path $PayloadDir $n) $BugfixDllHashes[$n])) { $allInPayload = $false; break }
+    }
+    if ($allInPayload) {
+        foreach ($n in $names) { Copy-FileForce (Join-Path $PayloadDir $n) (Join-Path $PluginsDir $n) }
+        return
+    }
+
+    $allInCache = $true
+    foreach ($n in $names) {
+        if (-not (Test-Sha256Match (Join-Path $cacheDir $n) $BugfixDllHashes[$n])) { $allInCache = $false; break }
+    }
+    if ($allInCache) {
+        foreach ($n in $names) { Copy-FileForce (Join-Path $cacheDir $n) (Join-Path $PluginsDir $n) }
+        return
+    }
+
+    # 2. Provided/local archive or GitHub Release download (keeps main Nexus zip PE-free)
+    New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+    $zipCandidates = @()
+    if ($BugfixArchivePath) { $zipCandidates += $BugfixArchivePath }
+    $zipCandidates += @(
+        (Join-Path $PayloadDir "FOLON_Bugfix_DLLs.zip"),
+        (Join-Path $ToolsDir "FOLON_Bugfix_DLLs.zip"),
+        (Join-Path $ScriptRoot "dist\FOLON_Bugfix_DLLs.zip")
+    )
+    $localZip = $zipCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+    $cleanupZip = $false
+    if (-not $localZip) {
+        $localZip = Join-Path $cacheDir "FOLON_Bugfix_DLLs.zip"
+        $cleanupZip = $true
+        $dlUrl = "https://github.com/haa-gg/fallout-london-installer/releases/latest/download/FOLON_Bugfix_DLLs.zip"
+        try {
+            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/haa-gg/fallout-london-installer/releases/latest" -TimeoutSec 20
+            $asset = $rel.assets | Where-Object { $_.name -eq "FOLON_Bugfix_DLLs.zip" } | Select-Object -First 1
+            if ($asset) { $dlUrl = $asset.browser_download_url }
+        } catch {}
+        Write-Host "Downloading verified Community Bugfix DLLs from GitHub Releases..." -ForegroundColor Yellow
+        Invoke-WebRequest -Uri $dlUrl -OutFile $localZip -UseBasicParsing
+    }
+
+    Expand-Archive -LiteralPath $localZip -DestinationPath $cacheDir -Force
+    if ($cleanupZip) { Remove-Item -LiteralPath $localZip -Force -ErrorAction SilentlyContinue }
+
+    foreach ($n in $names) {
+        $extracted = Join-Path $cacheDir $n
+        if (-not (Test-Sha256Match $extracted $BugfixDllHashes[$n])) {
+            throw ("SHA-256 verification failed for downloaded bugfix DLL: {0}" -f $n)
+        }
+        Copy-FileForce $extracted (Join-Path $PluginsDir $n)
+    }
+}
+
+function Ensure-LauncherExe([string]$DestRoot) {
+    $outExe = Join-Path $DestRoot "LaunchFalloutLondon.exe"
+    $prebuilt = Join-Path $PayloadDir "LaunchFalloutLondon.exe"
+    if (Test-Path -LiteralPath $prebuilt -PathType Leaf) {
+        Copy-FileForce $prebuilt $outExe
+        return
+    }
+    $csPath = Join-Path $PayloadDir "LaunchFalloutLondon.cs"
+    if (-not (Test-Path -LiteralPath $csPath -PathType Leaf)) {
+        throw "Neither LaunchFalloutLondon.exe nor LaunchFalloutLondon.cs found in payload."
+    }
+    $csc = @(
+        (Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+        (Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319\csc.exe")
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (-not $csc) {
+        throw ".NET Framework 4.x csc.exe compiler not found; cannot build LaunchFalloutLondon.exe from source."
+    }
+    Remove-FileForce $outExe
+    $ico = Join-Path $AssetsDir "Fallout4_london_icon.ico"
+    $cscArgs = @("/nologo", "/target:winexe", "/optimize+", "/reference:System.Windows.Forms.dll", ("/out:{0}" -f $outExe))
+    if (Test-Path -LiteralPath $ico -PathType Leaf) {
+        $cscArgs += ("/win32icon:{0}" -f $ico)
+    }
+    $cscArgs += $csPath
+    Write-Host "Compiling LaunchFalloutLondon.exe locally from readable C# source..." -ForegroundColor Cyan
+    & $csc @cscArgs
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $outExe -PathType Leaf)) {
+        throw "Failed to compile LaunchFalloutLondon.exe locally (csc exit $LASTEXITCODE)."
+    }
+}
+
 function Install-OverlayAndProfiles([string]$DestRoot, [bool]$IncludeBugfixes = $true) {
     $f4sePlugins = Join-Path $DestRoot "Data\F4SE\Plugins"
     New-Item -ItemType Directory -Force -Path $f4sePlugins | Out-Null
 
     if ($IncludeBugfixes) {
-        Copy-FileForce (Join-Path $PayloadDir "FixCanResumeStack.dll") (Join-Path $f4sePlugins "FixCanResumeStack.dll")
-        Copy-FileForce (Join-Path $PayloadDir "HangRescue.dll") (Join-Path $f4sePlugins "HangRescue.dll")
+        Ensure-BugfixDlls -PluginsDir $f4sePlugins
 
         $patchSrc = Join-Path $PayloadDir "bugfix_patch"
         if (Test-Path -LiteralPath (Join-Path $patchSrc "FOLON_QuestBugfixes.esp") -PathType Leaf) {
@@ -738,7 +839,7 @@ function Install-OverlayAndProfiles([string]$DestRoot, [bool]$IncludeBugfixes = 
     }
     Copy-FileForce (Join-Path $PayloadDir "ini\x-cell.toml") (Join-Path $f4sePlugins "x-cell.toml")
     Copy-FileForce (Join-Path $PayloadDir "ini\HighFPSPhysicsFix.ini") (Join-Path $f4sePlugins "HighFPSPhysicsFix.ini")
-    Copy-FileForce (Join-Path $PayloadDir "LaunchFalloutLondon.exe") (Join-Path $DestRoot "LaunchFalloutLondon.exe")
+    Ensure-LauncherExe -DestRoot $DestRoot
     Copy-FileForce (Join-Path $AssetsDir  "Fallout4_london_icon.ico") (Join-Path $DestRoot "Fallout4_london_icon.ico")
 
     [System.IO.File]::WriteAllText((Join-Path $DestRoot "steam_appid.txt"), "377160", [System.Text.Encoding]::ASCII)

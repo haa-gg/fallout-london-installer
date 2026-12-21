@@ -107,10 +107,10 @@ Yes. Your isolated `Fallout London` folder runs `1.10.163.0` separately from Ste
 
 ## Verify Source & Building From Source
 
-All logic lives in readable PowerShell ([Install_Fallout_London.ps1](Install_Fallout_London.ps1)), Python ([install_fallout_london.py](install_fallout_london.py)), and C# ([payload/LaunchFalloutLondon.cs](payload/LaunchFalloutLondon.cs)) — you can inspect every line and recompile `LaunchFalloutLondon.exe` + build the release zip yourself:
+All logic lives in readable PowerShell ([Install_Fallout_London.ps1](Install_Fallout_London.ps1)), Python ([install_fallout_london.py](install_fallout_london.py)), and C# ([payload/LaunchFalloutLondon.cs](payload/LaunchFalloutLondon.cs)) — the release zip ships **zero precompiled `.exe`/`.dll` binaries** (`LaunchFalloutLondon.exe` compiles locally via `.NET 4.x csc.exe` during install, and optional F4SE bugfix DLLs are downloaded & SHA-256 verified from `FOLON_Bugfix_DLLs.zip`). You can inspect every line and rebuild the release zip yourself:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Version v1.1.3
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Version v1.1.4
 ```
 
 Run the automated verification suites:
