@@ -424,6 +424,26 @@ try {
         $afterForce = Get-Content -LiteralPath $customIni -Raw
         Assert-True ($afterForce -notmatch 'CUSTOM_USER_KEEP') "Existing Fallout4.ini was not refreshed with -ForceConfig"
     }
+
+    Invoke-Scenario "4d_NestedCustomFolonSubdir_And_GogdlCfgIsolation" {
+        $s = Join-Path $MatrixRoot "S4d"
+        $steamRoot = Join-Path $s "Steam"
+        $fo4Src = Join-Path $steamRoot "steamapps\common\Fallout 4"
+        $folonOuter = Join-Path $s "FolonStagingLike"
+        $folonInner = Join-Path $folonOuter "NestedBuild_1491728574"
+        $target = Join-Path $s "Target"
+        $prof = Join-Path $s "Profile"
+        $shell = Join-Path $s "Shell"
+        New-MockFile (Join-Path $steamRoot "steam.exe")
+        New-Item -ItemType Directory -Force (Join-Path $steamRoot "userdata\55555") | Out-Null
+        New-MessyFallout4Tree $fo4Src
+        New-MockFolonTree $folonInner
+
+        & $InstallerPath -SteamGameDir $fo4Src -TargetDir $target -FolonSourceDir $folonOuter -SkipDepotDownloader -NonInteractive -TestSteamRoot $steamRoot -TestProfileRoot $prof -TestShellRoot $shell
+        Assert-True (Test-Path -LiteralPath (Join-Path $target "Data\LondonWorldSpace.esm")) "Recursive Resolve-FolonPayloadRoot failed for custom subdir"
+        $psTxt = Get-Content -LiteralPath $InstallerPath -Raw
+        Assert-True ($psTxt -match 'GOGDL_CONFIG_PATH') "GOGDL_CONFIG_PATH isolation missing in Install_Fallout_London.ps1"
+    }
 } finally {
     Write-Host "`n==================== MATRIX SUMMARY ====================" -ForegroundColor Yellow
     $Results | Format-Table -AutoSize

@@ -477,12 +477,19 @@ function Invoke-DepotDowngrade([string]$DestRoot) {
 }
 
 function Resolve-FolonPayloadRoot([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $null }
     if (Test-Path -LiteralPath (Join-Path $Path "Data\LondonWorldSpace.esm") -PathType Leaf) {
         return $Path
     }
     $nested = Join-Path $Path "Fallout London"
     if (Test-Path -LiteralPath (Join-Path $nested "Data\LondonWorldSpace.esm") -PathType Leaf) {
         return $nested
+    }
+    $hit = Get-ChildItem -LiteralPath $Path -Filter "LondonWorldSpace.esm" -File -Recurse -Depth 3 -ErrorAction SilentlyContinue |
+        Where-Object { $_.Directory.Name -ieq "Data" } |
+        Select-Object -First 1
+    if ($hit) {
+        return $hit.Directory.Parent.FullName
     }
     return $null
 }
@@ -575,12 +582,32 @@ function Install-FolonContent([string]$DestRoot, [string]$ProvidedSource) {
         if ($LASTEXITCODE -ne 0) { throw "gogdl auth failed (exit $LASTEXITCODE)." }
 
         New-Item -ItemType Directory -Force -Path $staging | Out-Null
-        Write-Host "Downloading Fallout: London (1491728574) into staging..." -ForegroundColor Cyan
-        & $gogdl --auth-config-path $authJson download 1491728574 --platform windows --path $staging
-        if ($LASTEXITCODE -ne 0) { throw "gogdl download failed (exit $LASTEXITCODE)." }
-
         $root = Resolve-FolonPayloadRoot $staging
-        if (-not $root) { throw "Downloaded folder did not contain Data\LondonWorldSpace.esm inside $staging" }
+        if ($root) {
+            Write-Host ("Found existing staged Fallout: London files at '{0}'; reusing them." -f $root) -ForegroundColor Green
+        } else {
+            # Isolate gogdl's manifest cache inside staging so an unrelated/Heroic %APPDATA%\heroic_gogdl manifest never triggers a false "Nothing to do" skip
+            $gogdlCfg = Join-Path $staging ".gogdl_cfg"
+            $staleManifests = Join-Path $gogdlCfg "heroic_gogdl\manifests"
+            if (Test-Path -LiteralPath $staleManifests) {
+                Remove-Item -LiteralPath $staleManifests -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            New-Item -ItemType Directory -Force -Path $gogdlCfg | Out-Null
+            $prevGogdlCfg = $env:GOGDL_CONFIG_PATH
+            try {
+                $env:GOGDL_CONFIG_PATH = $gogdlCfg
+                Write-Host "Downloading Fallout: London (1491728574) into staging..." -ForegroundColor Cyan
+                & $gogdl --auth-config-path $authJson download 1491728574 --platform windows --path $staging
+                if ($LASTEXITCODE -ne 0) { throw "gogdl download failed (exit $LASTEXITCODE)." }
+            } finally {
+                if ($null -ne $prevGogdlCfg) { $env:GOGDL_CONFIG_PATH = $prevGogdlCfg } else { Remove-Item Env:GOGDL_CONFIG_PATH -ErrorAction SilentlyContinue }
+            }
+            $root = Resolve-FolonPayloadRoot $staging
+        }
+        if (-not $root) {
+            $entries = @(Get-ChildItem -LiteralPath $staging -Force -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ", "
+            throw ("Downloaded folder did not contain Data\LondonWorldSpace.esm inside {0} (found entries: [{1}]). Confirm Fallout: London (Free) is claimed on your GOG account (https://www.gog.com/en/game/fallout_london)." -f $staging, $entries)
+        }
         Merge-FolonFolder -FolonRoot $root -DestRoot $DestRoot -MoveFiles:$true
         Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
         return

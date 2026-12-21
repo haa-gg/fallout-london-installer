@@ -28,6 +28,7 @@ How to run:
 - Windows: Double-click Install_Fallout_London.bat
   (or run: powershell -NoProfile -ExecutionPolicy Bypass -File Install_Fallout_London.ps1)
 - Linux / Steam Deck (SteamOS Desktop Mode):
+  Double-click Install_Fallout_London_SteamDeck.desktop in Dolphin, or run:
   bash Install_Fallout_London_Linux.sh
 
 Requirements:

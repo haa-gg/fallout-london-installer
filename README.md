@@ -72,11 +72,11 @@ A self-contained **Windows & Linux / Steam Deck (SteamOS)** installer that lets 
 
 ### Linux & Steam Deck (SteamOS Desktop Mode)
 1. Extract the latest `FOLON_Installer-v*.zip` anywhere (for example `~/Downloads/FOLON_Installer`).
-2. Open **Konsole** / terminal in that folder and run:
+2. **Double-click `Install_Fallout_London_SteamDeck.desktop`** in Dolphin, or open **Konsole** / terminal in that folder and run:
    ```bash
    bash Install_Fallout_London_Linux.sh
    ```
-3. The script copies clean Base + DLC files case-insensitively (handling split-case `Data/` + `data/` directories on `ext4`), downloads Linux `DepotDownloader` + `gogdl`, registers `"Fallout: London"` (`f4se_loader.exe -forcesteamloader` with `WINEDLLOVERRIDES="WinHTTP=n,b;xaudio2_7=n,b"`) in `shortcuts.vdf`, sets **Proton Experimental** in `config.vdf`, sets `1280x800` borderless on Steam Deck, disables `Buffout4` `MemoryManager` if present for Proton stability, and pre-populates an **isolated Non-Steam Proton prefix** (`compatdata/<AppID>/pfx/`) so your `377160` Fallout 4 prefix is never touched.
+3. Pick an install location when prompted (auto-detects your Internal SSD vs `/run/media/mmcblk0p1` microSD card / external mounts with free space shown). The script copies clean Base + DLC files case-insensitively (handling split-case `Data/` + `data/` directories on `ext4`), downloads Linux `DepotDownloader` + `gogdl`, registers `"Fallout: London"` (`f4se_loader.exe -forcesteamloader` with `WINEDLLOVERRIDES="WinHTTP=n,b;xaudio2_7=n,b"`) in `shortcuts.vdf`, sets **Proton Experimental** in `config.vdf`, sets `1280x800` borderless + `bGamepadEnable=1` + `bNVFlex*=0` on Steam Deck, disables `Buffout4` `MemoryManager` if present for Proton stability, and pre-populates an **isolated Non-Steam Proton prefix** (`compatdata/<AppID>/pfx/`) so your `377160` Fallout 4 prefix is never touched.
 4. *(Flatpak Steam only)* If installing outside Flatpak's default paths, run the printed `flatpak override --user --filesystem="<TargetDir>" com.valvesoftware.Steam` command so Steam can launch it cleanly.
 5. Restart Steam (or switch back to **Gaming Mode** on Steam Deck) and launch **Fallout: London**.
 
@@ -95,6 +95,9 @@ Yes. Whenever **Fallout: London** is not running, `Documents\My Games\Fallout4` 
 ### Do I need to buy Fallout 4 again on GOG?
 No. **Fallout: London** itself is free to claim on GOG with any free GOG account, while your Base + 6 DLC files and `1.10.163.0` downgrade depots come from your owned Steam account via `DepotDownloader`.
 
+### Can I add extra Fallout 4 mods to this Fallout: London install?
+Yes. Your isolated `Fallout London` folder runs `1.10.163.0` separately from Steam's Next-Gen install, so **pre-Next-Gen (`1.10.163.0`)** mods and F4SE plugins won't affect your Steam Creation Club load order. If adding `.esp`/`.esm` plugins manually on Windows, enable them in `%LOCALAPPDATA%\Fallout4_London\plugins.txt` (below `*LondonWorldSpace.esm`) while the game is closed, or point MO2 at the isolated `Fallout London` folder with its own profile.
+
 ### What fixes are included for crashes, freezes, and broken quests?
 - **60-second save freeze:** `FixCanResumeStack.dll`
 - **Black-screen / Task Manager lockup:** Borderless flip-model + Windows Ghosting + `HangRescue.dll` (`Ctrl+Shift+Esc` and `Ctrl+Alt+Backspace` hotkeys)
@@ -107,7 +110,7 @@ No. **Fallout: London** itself is free to claim on GOG with any free GOG account
 All logic lives in readable PowerShell ([Install_Fallout_London.ps1](Install_Fallout_London.ps1)), Python ([install_fallout_london.py](install_fallout_london.py)), and C# ([payload/LaunchFalloutLondon.cs](payload/LaunchFalloutLondon.cs)) — you can inspect every line and recompile `LaunchFalloutLondon.exe` + build the release zip yourself:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Version v1.1.1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Version v1.1.3
 ```
 
 Run the automated verification suites:

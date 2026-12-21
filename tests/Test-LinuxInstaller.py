@@ -268,7 +268,9 @@ class TestLinuxInstaller(unittest.TestCase):
 
         desktop_launcher = REPO_ROOT / "Install_Fallout_London_SteamDeck.desktop"
         self.assertTrue(desktop_launcher.is_file())
-        txt = desktop_launcher.read_text(encoding="utf-8")
+        raw = desktop_launcher.read_bytes()
+        self.assertNotIn(b"\r", raw)
+        txt = raw.decode("utf-8")
         self.assertIn("Install_Fallout_London_Linux.sh", txt)
         self.assertIn("Terminal=true", txt)
         self.assertIn("%k", txt)
@@ -277,6 +279,14 @@ class TestLinuxInstaller(unittest.TestCase):
             import subprocess
             r = subprocess.run([dfv, str(desktop_launcher)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, msg=f"desktop-file-validate failed: {r.stdout} {r.stderr}")
+
+        # Verify recursive resolve_folon_payload_root handles non-"Fallout London" subdir + GOGDL_CONFIG_PATH isolation
+        custom_stage = self.tmp / "CustomStage"
+        write_file(custom_stage / "AltGogFolder/sub/Data/LondonWorldSpace.esm")
+        resolved = folon.resolve_folon_payload_root(custom_stage)
+        self.assertEqual(resolved, custom_stage / "AltGogFolder/sub")
+        py_src = (REPO_ROOT / "install_fallout_london.py").read_text(encoding="utf-8")
+        self.assertIn("GOGDL_CONFIG_PATH", py_src)
 
 
 if __name__ == "__main__":

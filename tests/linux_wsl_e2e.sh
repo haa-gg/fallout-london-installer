@@ -35,10 +35,15 @@ else
 fi
 
 INSTALLER_DIR="$STAGE/FOLON_Installer"
-echo "[check] Line endings & +x permission on Install_Fallout_London_Linux.sh:"
+echo "[check] Line endings & +x permission on Install_Fallout_London_Linux.sh and .desktop:"
 test -x "$INSTALLER_DIR/Install_Fallout_London_Linux.sh"
+test -x "$INSTALLER_DIR/Install_Fallout_London_SteamDeck.desktop"
 if grep -q $'\r' "$INSTALLER_DIR/Install_Fallout_London_Linux.sh"; then
     echo "FAIL: CR found in Install_Fallout_London_Linux.sh!" >&2
+    exit 1
+fi
+if grep -q $'\r' "$INSTALLER_DIR/Install_Fallout_London_SteamDeck.desktop"; then
+    echo "FAIL: CR found in Install_Fallout_London_SteamDeck.desktop!" >&2
     exit 1
 fi
 bash -n "$INSTALLER_DIR/Install_Fallout_London_Linux.sh"

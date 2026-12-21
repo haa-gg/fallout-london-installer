@@ -678,11 +678,23 @@ def invoke_depot_downgrade(tools_dir: Path, dest_root: Path) -> None:
 
 
 def resolve_folon_payload_root(path: Path) -> Optional[Path]:
+    if not path.is_dir():
+        return None
     if find_rel_ci(path, ["Data", "LondonWorldSpace.esm"], want_dir=False) is not None:
         return path
     nested = find_child_ci(path, "Fallout London", want_dir=True)
     if nested is not None and find_rel_ci(nested, ["Data", "LondonWorldSpace.esm"], want_dir=False) is not None:
         return nested
+    # Fallback depth-limited walk in case gogdl or a user folder uses a different subdir name
+    for root, dirs, files in os.walk(path):
+        rel_depth = len(Path(root).relative_to(path).parts)
+        if rel_depth > 3:
+            dirs[:] = []
+            continue
+        if Path(root).name.lower() == "data":
+            for fn in files:
+                if fn.lower() == "londonworldspace.esm":
+                    return Path(root).parent
     return None
 
 
@@ -770,12 +782,30 @@ def install_folon_content(tools_dir: Path, dest_root: Path, provided_source: Opt
         if subprocess.run([str(gogdl), "--auth-config-path", str(auth_json), "auth", "--code", code]).returncode != 0:
             raise RuntimeError("gogdl auth failed.")
         staging.mkdir(parents=True, exist_ok=True)
-        print("Downloading Fallout: London (1491728574) into staging...")
-        if subprocess.run([str(gogdl), "--auth-config-path", str(auth_json), "download", "1491728574", "--platform", "windows", "--path", str(staging)]).returncode != 0:
-            raise RuntimeError("gogdl download failed.")
         root = resolve_folon_payload_root(staging)
+        if root is not None:
+            print(f"Found existing staged Fallout: London files at '{root}'; reusing them.")
+        else:
+            # Isolate gogdl's manifest cache so a prior Heroic/gogdl manifest never causes a false "Nothing to do" skip
+            gogdl_cfg = staging / ".gogdl_cfg"
+            stale_manifests = gogdl_cfg / "heroic_gogdl/manifests"
+            if stale_manifests.exists():
+                shutil.rmtree(stale_manifests, ignore_errors=True)
+            gogdl_cfg.mkdir(parents=True, exist_ok=True)
+            gogdl_env = dict(os.environ, GOGDL_CONFIG_PATH=str(gogdl_cfg))
+            print("Downloading Fallout: London (1491728574) into staging...")
+            if subprocess.run(
+                [str(gogdl), "--auth-config-path", str(auth_json), "download", "1491728574", "--platform", "windows", "--path", str(staging)],
+                env=gogdl_env,
+            ).returncode != 0:
+                raise RuntimeError("gogdl download failed.")
+            root = resolve_folon_payload_root(staging)
         if root is None:
-            raise FileNotFoundError(f"Downloaded folder did not contain Data/LondonWorldSpace.esm inside {staging}")
+            found = ", ".join(sorted(p.name for p in staging.iterdir())) if staging.is_dir() else ""
+            raise FileNotFoundError(
+                f"Downloaded folder did not contain Data/LondonWorldSpace.esm inside {staging} (found entries: [{found}]). "
+                "Confirm Fallout: London (Free) is claimed on your GOG account (https://www.gog.com/en/game/fallout_london)."
+            )
         merge_folon_folder(root, dest_root, move_files=True)
         shutil.rmtree(staging, ignore_errors=True)
     elif choice == "2":
