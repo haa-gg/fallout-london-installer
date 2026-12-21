@@ -1,0 +1,9 @@
+#!/usr/bin/env xdg-open
+[Desktop Entry]
+Type=Application
+Name=Install Fallout: London (Steam Deck / Linux)
+Comment=Run the standalone Fallout: London dual-installer in a terminal
+Exec=python3 -c "import os,sys,urllib.parse,subprocess; p=sys.argv[1]; p=urllib.parse.unquote(p[7:]) if p.startswith('file://') else p; d=os.path.dirname(os.path.abspath(p)); rc=subprocess.call(['bash', os.path.join(d, 'Install_Fallout_London_Linux.sh')], cwd=d); input(chr(10)+'Finished (exit '+str(rc)+'). Press Enter to close...')" %k
+Icon=utilities-terminal
+Terminal=true
+Categories=Game;

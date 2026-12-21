@@ -224,6 +224,60 @@ class TestLinuxInstaller(unittest.TestCase):
         if real_exe.is_file():
             self.assertEqual(folon.read_pe_file_version(real_exe), "1.10.163.0")
 
+    def test_5_steamdeck_target_picker_and_desktop_launcher(self) -> None:
+        home = self.tmp / "home/deck"
+        home.mkdir(parents=True, exist_ok=True)
+        media_root = self.tmp / "run/media"
+        sd_card = media_root / "deck/STEAMDECK_SD"
+        sd_card.mkdir(parents=True, exist_ok=True)
+
+        # Mock distinct st_dev and statvfs free space (Internal=25 GB, SD=400 GB)
+        fake_home_stat = mock.MagicMock(st_dev=100)
+        fake_sd_stat = mock.MagicMock(st_dev=200)
+        orig_stat = Path.stat
+
+        def fake_stat(p: Path, *args, **kwargs):
+            if str(p).startswith(str(sd_card)):
+                return fake_sd_stat
+            if str(p).startswith(str(home)):
+                return fake_home_stat
+            return orig_stat(p, *args, **kwargs)
+
+        def fake_statvfs(p: Path):
+            if str(p).startswith(str(sd_card)):
+                return mock.MagicMock(f_bavail=400 * (1024 ** 3) // 4096, f_frsize=4096)
+            return mock.MagicMock(f_bavail=25 * (1024 ** 3) // 4096, f_frsize=4096)
+
+        with mock.patch.object(Path, "stat", fake_stat), mock.patch.object(os, "statvfs", fake_statvfs, create=True):
+            targets = folon.discover_linux_install_targets(home, media_roots=[media_root])
+            self.assertEqual(len(targets), 2)
+            self.assertEqual(targets[1][1], sd_card / "Games/Fallout London")
+
+            with mock.patch("builtins.input", return_value=""):
+                chosen_default = folon.prompt_linux_install_target(home, 72 * (1024 ** 3), media_roots=[media_root])
+                self.assertEqual(chosen_default, sd_card / "Games/Fallout London")
+
+            with mock.patch("builtins.input", return_value="1"):
+                chosen_one = folon.prompt_linux_install_target(home, 72 * (1024 ** 3), media_roots=[media_root])
+                self.assertEqual(chosen_one, home / "Games/Fallout London")
+
+            custom_dir = str(self.tmp / "CustomPath")
+            with mock.patch("builtins.input", return_value=custom_dir):
+                chosen_custom = folon.prompt_linux_install_target(home, 72 * (1024 ** 3), media_roots=[media_root])
+                self.assertEqual(chosen_custom, Path(custom_dir))
+
+        desktop_launcher = REPO_ROOT / "Install_Fallout_London_SteamDeck.desktop"
+        self.assertTrue(desktop_launcher.is_file())
+        txt = desktop_launcher.read_text(encoding="utf-8")
+        self.assertIn("Install_Fallout_London_Linux.sh", txt)
+        self.assertIn("Terminal=true", txt)
+        self.assertIn("%k", txt)
+        dfv = shutil.which("desktop-file-validate")
+        if dfv:
+            import subprocess
+            r = subprocess.run([dfv, str(desktop_launcher)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, msg=f"desktop-file-validate failed: {r.stdout} {r.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

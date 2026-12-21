@@ -937,6 +937,11 @@ def install_overlay_and_proton_prefix(
             set_ini_key_value(p, "Display", "bBorderless", "1")
             set_ini_key_value(p, "Display", "bMaximizeWindow", "0")
             set_ini_key_value(p, "General", "iNumHWThreads", str(host_info["threads"]))
+            if host_info["is_steam_deck"]:
+                set_ini_key_value(p, "Controls", "bGamepadEnable", "1")
+                set_ini_key_value(p, "NVFlex", "bNVFlexEnable", "0")
+                set_ini_key_value(p, "NVFlex", "bNVFlexDrawDebris", "0")
+                set_ini_key_value(p, "NVFlex", "bNVFlexInstanceDebris", "0")
 
     plugins_txt = (
         "# This file is used by Fallout4 to keep track of your downloaded content.\r\n"
@@ -1064,7 +1069,7 @@ def register_steam_linux_shortcut(
     print(f"Registered 'Fallout: London' in Steam (userdata/{target_user.name}, AppID {app_id}, Proton={proton_tool}) with custom artwork.")
     if did_shutdown:
         cmd = ["flatpak", "run", "com.valvesoftware.Steam"] if is_flatpak else ["steam"]
-        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     return app_id
 
 
@@ -1090,6 +1095,98 @@ def create_linux_desktop_entry(home: Path, dest_root: Path, app_id: Optional[int
     desktop_file.write_text(content, encoding="utf-8")
     os.chmod(desktop_file, 0o755)
     print(f"Created Desktop Application shortcut: {desktop_file}")
+
+
+def discover_linux_install_targets(
+    home: Path,
+    media_roots: Optional[List[Path]] = None,
+) -> List[Tuple[str, Path, int]]:
+    """Return candidate (label, target_path, free_bytes) tuples for Home + mounted SD/external drives."""
+    candidates: List[Tuple[str, Path]] = [("Internal / Home", home / "Games/Fallout London")]
+    roots = media_roots if media_roots is not None else [Path("/run/media"), Path("/mnt")]
+
+    for base in roots:
+        if not base.is_dir():
+            continue
+        try:
+            children = sorted(base.iterdir())
+        except OSError:
+            continue
+        # Visit direct mounts / mmcblk symlinks first so friendly paths beat UUID subdirs
+        direct_mounts = [c for c in children if c.is_dir() and (c.name.startswith("mmcblk") or os.path.ismount(c))]
+        nested_dirs = [c for c in children if c.is_dir() and not (c.name.startswith("mmcblk") or os.path.ismount(c))]
+        for child in direct_mounts:
+            lbl = "microSD / mmcblk0p1" if child.name == "mmcblk0p1" else child.name
+            candidates.append((f"External ({lbl})", child / "Games/Fallout London"))
+        for child in nested_dirs:
+            try:
+                subchildren = sorted(child.iterdir())
+            except OSError:
+                subchildren = []
+            for sub in subchildren:
+                if sub.is_dir() and (os.path.ismount(sub) or media_roots is not None):
+                    candidates.append((f"External ({sub.name})", sub / "Games/Fallout London"))
+
+    results: List[Tuple[str, Path, int]] = []
+    seen_devs: set = set()
+    for label, target in candidates:
+        probe = target
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        if not probe.exists():
+            continue
+        try:
+            st_dev = probe.stat().st_dev
+            if st_dev in seen_devs and label != "Internal / Home":
+                continue
+            seen_devs.add(st_dev)
+            free_bytes = 0
+            if hasattr(os, "statvfs"):
+                vfs = os.statvfs(probe)
+                free_bytes = vfs.f_bavail * vfs.f_frsize
+            results.append((label, target, free_bytes))
+        except OSError:
+            continue
+    return results
+
+
+def prompt_linux_install_target(
+    home: Path,
+    est_total: int,
+    media_roots: Optional[List[Path]] = None,
+) -> Path:
+    """Display selectable install locations (Internal + SD/external mounts) and return chosen Path."""
+    targets = discover_linux_install_targets(home, media_roots=media_roots)
+    if not targets:
+        default_target = home / "Games/Fallout London"
+        inp = input(f"Install Fallout: London to directory [default: {default_target}]: ").strip().strip('"').strip("'")
+        return Path(inp).expanduser() if inp else default_target
+
+    needed = est_total + 3 * (1024 ** 3)
+    default_idx = 0
+    if targets[0][2] < needed:
+        best_idx = max(range(len(targets)), key=lambda i: targets[i][2])
+        if targets[best_idx][2] > targets[0][2]:
+            default_idx = best_idx
+
+    if len(targets) == 1:
+        default_target = targets[0][1]
+        inp = input(f"Install Fallout: London to directory [default: {default_target}]: ").strip().strip('"').strip("'")
+        return Path(inp).expanduser() if inp else default_target
+
+    print("\nAvailable install locations:")
+    for idx, (label, path, free_bytes) in enumerate(targets, start=1):
+        rec = " [recommended]" if (idx - 1) == default_idx else ""
+        free_str = f"{format_gb(free_bytes)} free" if free_bytes > 0 else "free space unknown"
+        print(f"  [{idx}] {label}: {path} ({free_str}){rec}")
+    inp = input(f"Choose [1-{len(targets)}] or enter custom path [default: {default_idx + 1}]: ").strip().strip('"').strip("'")
+    if not inp:
+        return targets[default_idx][1]
+    if inp.isdigit():
+        choice = int(inp)
+        if 1 <= choice <= len(targets):
+            return targets[choice - 1][1]
+    return Path(inp).expanduser()
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -1166,8 +1263,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.dry_run or args.non_interactive:
             dest_root = default_target
         else:
-            inp = input(f"Install Fallout: London to directory [default: {default_target}]: ").strip().strip('"').strip("'")
-            dest_root = Path(inp).expanduser() if inp else default_target
+            dest_root = prompt_linux_install_target(home, est_total)
 
     norm_src = os.path.abspath(str(steam_game_dir)).rstrip("/\\")
     norm_dst = os.path.abspath(str(dest_root)).rstrip("/\\")
