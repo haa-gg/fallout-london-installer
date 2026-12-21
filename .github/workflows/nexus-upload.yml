@@ -6,14 +6,23 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to mirror (e.g. v1.1.2)"
+        description: "Release tag to mirror (e.g. v1.1.3)"
         required: true
 
 jobs:
   nexus-upload:
     runs-on: ubuntu-latest
-    if: ${{ secrets.NEXUSMODS_API_KEY != '' && vars.NEXUSMODS_FILE_ID != '' }}
+    if: ${{ vars.NEXUSMODS_FILE_ID != '' }}
     steps:
+      - name: Verify Nexus API secret is configured
+        env:
+          NEXUSMODS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+        run: |
+          if [ -z "$NEXUSMODS_API_KEY" ]; then
+            echo "NEXUSMODS_API_KEY secret is empty; skipping upload."
+            exit 1
+          fi
+
       - name: Download release zip from GitHub
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -25,15 +34,22 @@ jobs:
           ZIP_PATH="$(ls dist/FOLON_Installer-*.zip | head -n 1)"
           echo "ZIP_PATH=$ZIP_PATH" >> "$GITHUB_ENV"
           echo "CLEAN_VER=${TAG#v}" >> "$GITHUB_ENV"
+          {
+            echo 'RELEASE_NOTES<<EOF_NEXUS_NOTES_9F2A'
+            gh release view "$TAG" --repo "${{ github.repository }}" --json body --jq '.body' || echo "Automated GitHub Release mirror for $TAG"
+            echo 'EOF_NEXUS_NOTES_9F2A'
+          } >> "$GITHUB_ENV"
 
       - name: Upload to Nexus Mods (Mod #112887)
-        uses: Nexus-Mods/upload-action@v1
+        uses: Nexus-Mods/upload-action@v1.0.0-beta.11
         with:
           api_key: ${{ secrets.NEXUSMODS_API_KEY }}
           mod_id: '112887'
           file_id: ${{ vars.NEXUSMODS_FILE_ID }}
           filename: ${{ env.ZIP_PATH }}
+          display_name: FOLON Installer v${{ env.CLEAN_VER }}
           version: ${{ env.CLEAN_VER }}
           category: 'main'
           archive_existing_version: 'true'
-          changelog: ${{ github.event.release.body || 'Automated GitHub Release mirror' }}
+          update_mod_version: 'true'
+          changelog: ${{ github.event.release.body || env.RELEASE_NOTES || 'Automated GitHub Release mirror' }}
